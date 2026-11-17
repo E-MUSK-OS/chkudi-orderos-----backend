@@ -1,9 +1,24 @@
 import prisma from "../config/prisma.js";
 
 export const findCompanyByIdRepo = async (id, userId) => {
-  return await prisma.company.findFirst({
+  const company = await prisma.company.findFirst({
     where: { id, userId },
   });
+  if (company && company.isBranch && company.parentCompanyId) {
+    try {
+      const parent = await prisma.company.findUnique({
+        where: { id: company.parentCompanyId },
+        select: { companyName: true, companyCode: true },
+      });
+      if (parent) {
+        company.parentCompanyName = parent.companyName;
+        company.parentCompanyCode = parent.companyCode;
+      }
+    } catch (e) {
+      console.error("Error fetching parent company in findCompanyByIdRepo:", e);
+    }
+  }
+  return company;
 };
 
 export const findCompanyByGstRepo = async (gstNumber, userId) => {
@@ -71,6 +86,34 @@ export const findCompaniesRepo = async (userId, options = {}) => {
       orderBy: { [orderField]: orderDirection },
     }),
   ]);
+
+  // Enrich branches with parent company details
+  const parentIds = [
+    ...new Set(
+      companies
+        .filter((c) => c.isBranch && c.parentCompanyId)
+        .map((c) => c.parentCompanyId)
+    ),
+  ];
+
+  if (parentIds.length > 0) {
+    try {
+      const parents = await prisma.company.findMany({
+        where: { id: { in: parentIds } },
+        select: { id: true, companyName: true, companyCode: true },
+      });
+      const parentMap = new Map(parents.map((p) => [p.id, p]));
+      for (const comp of companies) {
+        if (comp.isBranch && comp.parentCompanyId && parentMap.has(comp.parentCompanyId)) {
+          const parent = parentMap.get(comp.parentCompanyId);
+          comp.parentCompanyName = parent.companyName;
+          comp.parentCompanyCode = parent.companyCode;
+        }
+      }
+    } catch (e) {
+      console.error("Error enriching parent companies in findCompaniesRepo:", e);
+    }
+  }
 
   return {
     companies,
@@ -214,13 +257,43 @@ export const toggleCompanyStatusRepo = async (id, userId, targetStatus) => {
     nextStatus = current.status === "ACTIVE" ? "DRAFT" : "ACTIVE";
   }
 
-  return await prisma.company.update({
+  const updated = await prisma.company.update({
     where: { id },
     data: { status: nextStatus, updatedAt: new Date() },
   });
+
+  if (current.isBranch && current.parentCompanyId) {
+    try {
+      await prisma.$executeRawUnsafe(
+        'UPDATE "CompanyBranch" SET "status" = $1, "updatedAt" = NOW() WHERE "userId" = $2 AND "companyId" = $3 AND "gstNumber" = $4',
+        nextStatus,
+        userId,
+        current.parentCompanyId,
+        current.gstNumber
+      );
+    } catch (err) {
+      console.error("Failed to sync status to CompanyBranch row:", err);
+    }
+  }
+
+  return updated;
 };
 
 export const deleteCompanyRepo = async (id, userId) => {
+  const company = await prisma.company.findFirst({ where: { id, userId } });
+  if (company && company.isBranch && company.parentCompanyId) {
+    try {
+      await prisma.$executeRawUnsafe(
+        'DELETE FROM "CompanyBranch" WHERE "userId" = $1 AND "companyId" = $2 AND "gstNumber" = $3',
+        userId,
+        company.parentCompanyId,
+        company.gstNumber
+      );
+    } catch (err) {
+      console.error("Failed to delete CompanyBranch row:", err);
+    }
+  }
+
   return await prisma.company.delete({
     where: { id },
   });

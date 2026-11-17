@@ -1,3 +1,4 @@
+import prisma from "../config/prisma.js";
 import {
   findCompaniesRepo,
   findCompanyByIdRepo,
@@ -187,6 +188,58 @@ export const createBranchService = async (userId, data) => {
     status: data.status || "ACTIVE",
   });
 
+  // Also create a Company entity so it displays on the main page of companies
+  const { stateCode, state, panNumber } = parseGstDetails(gstNumber);
+  try {
+    await createCompanyRepo(userId, {
+      companyName: branchName,
+      companyBranchName: branchName,
+      isBranch: true,
+      parentCompanyId: company.id,
+      companyCode: company.companyCode || (panNumber ? panNumber.substring(0, 4) : "BR"),
+      abbreviation: company.abbreviation || company.companyCode || "BR",
+      ownerName: company.ownerName || "",
+      gstNumber,
+      panNumber: panNumber || company.panNumber,
+      stateCode: stateCode || company.stateCode,
+      state: state || company.state,
+      city: company.city,
+      businessType: company.businessType,
+      legalName: company.legalName || company.companyName,
+      brandName: company.brandName || company.companyName,
+      email: company.email,
+      phone: company.phone,
+      website: company.website,
+      addressLine1: company.addressLine1,
+      addressLine2: company.addressLine2,
+      pincode: company.pincode,
+      billingAddress1: company.billingAddress1,
+      billingCity: company.billingCity,
+      billingState: company.billingState,
+      billingPincode: company.billingPincode,
+      billingCountry: company.billingCountry,
+      shippingSameAsBilling: company.shippingSameAsBilling,
+      shippingAddress1: company.shippingAddress1,
+      shippingCity: company.shippingCity,
+      shippingState: company.shippingState,
+      shippingPincode: company.shippingPincode,
+      shippingCountry: company.shippingCountry,
+      bankName: company.bankName,
+      accountHolderName: company.accountHolderName,
+      accountName: company.accountName,
+      accountNumber: company.accountNumber,
+      ifscCode: company.ifscCode,
+      accountType: company.accountType,
+      branchName: company.branchName,
+      logoUrl: company.logoUrl,
+      signatureUrl: company.signatureUrl,
+      status: data.status || "ACTIVE",
+      isDefault: false,
+    });
+  } catch (err) {
+    console.error("Failed to create corresponding Company record for branch:", err);
+  }
+
   return {
     ...branch,
     companyName: company.companyName,
@@ -199,10 +252,29 @@ export const getBranchesService = async (userId, companyId = null) => {
 };
 
 export const deleteBranchService = async (id, userId) => {
+  const branches = await findBranchesRepo(userId);
+  const branchToDelete = branches.find((b) => b.id === id);
+
   const deleted = await deleteBranchRepo(id, userId);
   if (!deleted) {
     throw new Error("Branch not found or could not be deleted.");
   }
+
+  if (branchToDelete) {
+    try {
+      await prisma.company.deleteMany({
+        where: {
+          userId,
+          isBranch: true,
+          parentCompanyId: branchToDelete.companyId,
+          gstNumber: branchToDelete.gstNumber,
+        },
+      });
+    } catch (err) {
+      console.error("Failed to delete corresponding Company record for branch:", err);
+    }
+  }
+
   return deleted;
 };
 
@@ -215,6 +287,25 @@ export const updateBranchStatusService = async (id, userId, status) => {
   if (!updated) {
     throw new Error("Branch not found or could not be updated.");
   }
+
+  try {
+    const branches = await findBranchesRepo(userId);
+    const branch = branches.find((b) => b.id === id);
+    if (branch) {
+      await prisma.company.updateMany({
+        where: {
+          userId,
+          isBranch: true,
+          parentCompanyId: branch.companyId,
+          gstNumber: branch.gstNumber,
+        },
+        data: { status: normStatus, updatedAt: new Date() },
+      });
+    }
+  } catch (err) {
+    console.error("Failed to update status on corresponding Company record for branch:", err);
+  }
+
   return updated;
 };
 

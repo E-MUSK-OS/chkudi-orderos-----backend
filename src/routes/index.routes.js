@@ -40,6 +40,7 @@ import salariedEmployeeRoutes from "./salariedEmployee.routes.js";
 import clientConfigurationRoutes from "./clientConfiguration.routes.js";
 import requestedPoRoutes from "./requestedPo.routes.js";
 import settingMastersRoutes from "./settingMasters.routes.js";
+import contactRoutes from "./contact.routes.js";
 
 const router = Router();
 
@@ -88,5 +89,6 @@ router.use("/salaried-employees", salariedEmployeeRoutes);
 router.use("/client-configuration", clientConfigurationRoutes);
 router.use("/requested-pos", requestedPoRoutes);
 router.use("/setting-masters", settingMastersRoutes);
+router.use("/contact", contactRoutes);
 
 export default router;
