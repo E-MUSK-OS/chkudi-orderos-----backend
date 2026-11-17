@@ -36,15 +36,123 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
     const userId = req.user.id;
     const { data } = req.body;
 
-    if (!data || !Array.isArray(data)) {
+    if (!data || !Array.isArray(data) || data.length === 0) {
       return res.status(400).json({
         status: "fail",
-        message: "Please provide an array of data with sku and url",
+        message: "The uploaded file contains no data rows. Please provide at least one valid record with a Seller SKU.",
       });
     }
 
-    // We will use Prisma's upsert for each item to handle conflicts
-    const upsertPromises = data.map((item) => {
+    const VALID_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const validationErrors = [];
+
+    // Deduplicate and validate records
+    const deduplicatedMap = new Map();
+
+    for (let i = 0; i < data.length; i++) {
+      const item = data[i];
+      const rowNum = i + 2;
+
+      if (!item || typeof item !== "object") {
+        validationErrors.push(`Row ${rowNum}: Invalid row data.`);
+        continue;
+      }
+
+      const rawSku = item.sku !== undefined && item.sku !== null ? String(item.sku).trim() : "";
+      if (!rawSku) {
+        validationErrors.push(`Row ${rowNum}: Missing 'Seller SKU'. Seller SKU is required for every row.`);
+        continue;
+      }
+
+      let normalizedDay = undefined;
+      if (item.day !== undefined && item.day !== null && String(item.day).trim() !== "") {
+        const rawDay = String(item.day).trim();
+        const matchedDay = VALID_DAYS.find((d) => d.toLowerCase() === rawDay.toLowerCase());
+        if (!matchedDay) {
+          validationErrors.push(
+            `Row ${rowNum} (${rawSku}): Invalid Day '${rawDay}'. Allowed days are: Sunday, Monday, Tuesday, Wednesday, Thursday, Friday, Saturday.`
+          );
+        } else {
+          normalizedDay = matchedDay;
+        }
+      }
+
+      let normalizedUrl = undefined;
+      if (item.url !== undefined && item.url !== null && String(item.url).trim() !== "") {
+        let rawUrl = String(item.url).trim();
+        if (rawUrl.startsWith("www.")) {
+          rawUrl = `https://${rawUrl}`;
+        }
+        if (!/^https?:\/\//i.test(rawUrl)) {
+          validationErrors.push(
+            `Row ${rowNum} (${rawSku}): Invalid Product URL '${rawUrl}'. Must be a valid web link (e.g. https://www.amazon.in/dp/B0...).`
+          );
+        } else {
+          normalizedUrl = rawUrl;
+        }
+      }
+
+      const operatorName =
+        item.operatorName !== undefined && item.operatorName !== null
+          ? String(item.operatorName).trim() || undefined
+          : undefined;
+
+      const existing = deduplicatedMap.get(rawSku) || {};
+      deduplicatedMap.set(rawSku, {
+        ...existing,
+        sku: rawSku,
+        ...(normalizedUrl ? { url: normalizedUrl } : {}),
+        ...(operatorName !== undefined ? { operatorName } : {}),
+        ...(normalizedDay !== undefined ? { day: normalizedDay } : {}),
+      });
+    }
+
+    if (validationErrors.length > 0) {
+      const displayMessage =
+        validationErrors.length <= 3
+          ? validationErrors.join("\n• ")
+          : `${validationErrors.slice(0, 3).join("\n• ")}\n• ...and ${validationErrors.length - 3} more errors.`;
+
+      return res.status(400).json({
+        status: "fail",
+        message: `Validation failed:\n• ${displayMessage}`,
+        errors: validationErrors,
+      });
+    }
+
+    const processedItems = Array.from(deduplicatedMap.values());
+    if (processedItems.length === 0) {
+      return res.status(400).json({
+        status: "fail",
+        message: "No valid records with a Seller SKU were found in the uploaded file.",
+      });
+    }
+
+    // For items that don't have a URL, verify they already exist in the database
+    const itemsWithoutUrl = processedItems.filter((item) => !item.url);
+    if (itemsWithoutUrl.length > 0) {
+      const existingRecords = await prisma.amazonAnalytics.findMany({
+        where: {
+          userId,
+          sku: { in: itemsWithoutUrl.map((i) => i.sku) },
+        },
+        select: { sku: true },
+      });
+      const existingSkuSet = new Set(existingRecords.map((r) => r.sku));
+
+      const missingNewRecords = itemsWithoutUrl.filter((i) => !existingSkuSet.has(i.sku));
+      if (missingNewRecords.length > 0) {
+        const missingSkus = missingNewRecords.map((i) => i.sku);
+        const skuListStr = missingSkus.slice(0, 3).join(", ") + (missingSkus.length > 3 ? ` (+${missingSkus.length - 3} more)` : "");
+        return res.status(400).json({
+          status: "fail",
+          message: `Seller SKU(s) [${skuListStr}] do not exist in your database. A Product URL is required to create new tracking records.`,
+        });
+      }
+    }
+
+    // Upsert each item
+    const upsertPromises = processedItems.map((item) => {
       return prisma.amazonAnalytics.upsert({
         where: {
           userId_sku: {
@@ -53,14 +161,14 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
           },
         },
         update: {
-          url: item.url,
-          operatorName: item.operatorName !== undefined ? item.operatorName : undefined,
-          day: item.day !== undefined ? item.day : undefined,
+          ...(item.url ? { url: item.url } : {}),
+          ...(item.operatorName !== undefined ? { operatorName: item.operatorName } : {}),
+          ...(item.day !== undefined ? { day: item.day } : {}),
         },
         create: {
           userId,
           sku: item.sku,
-          url: item.url,
+          url: item.url || "",
           operatorName: item.operatorName || null,
           day: item.day || null,
         },
@@ -71,7 +179,8 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
 
     res.status(200).json({
       status: "success",
-      message: `${data.length} records processed successfully.`,
+      message: `Successfully processed ${processedItems.length} Product Analytics record(s).`,
+      processedCount: processedItems.length,
     });
   } catch (error) {
     next(error);
