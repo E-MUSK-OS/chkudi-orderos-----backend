@@ -81,6 +81,10 @@ model User {
   amazonDailyOrderSummaries AmazonDailyOrderSummary[]
   amazonOrders              AmazonOrder[]
   amazonProcessBatches      AmazonProcessBatch[]
+  amazonSyncLogs            AmazonSyncLog[]
+  amazonWebhookEvents       AmazonWebhookEvent[]
+  amazonReportJobs          AmazonReportJob[]
+  amazonNotificationSubscriptions AmazonNotificationSubscription[]
   myntraImports             MyntraImport[]
   companyEntities           Company[]                 @relation("UserCompanyEntities")
   companyBranches           CompanyBranch[]
@@ -754,28 +758,46 @@ model MarketplaceAccount {
   connectionStatus MarketplaceConnectionStatus @default(NOT_CONNECTED)
   createdAt        DateTime                    @default(now())
   updatedAt        DateTime                    @updatedAt
+  amazonSellerId   String?
   marketplace      Marketplace                 @relation("MarketplaceToAccount", fields: [marketplaceId], references: [id])
   user             User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
   connection       MarketplaceConnection?
   orders           Order[]
+  sellerMarketplaces AmazonSellerMarketplace[]
+  syncLogs         AmazonSyncLog[]
+  webhookEvents    AmazonWebhookEvent[]
+  reportJobs       AmazonReportJob[]
+  notificationSubscriptions AmazonNotificationSubscription[]
 
   @@unique([userId, marketplaceId, sellerCode])
   @@index([userId])
   @@index([marketplaceId])
+  @@index([amazonSellerId])
 }
 
 model MarketplaceConnection {
-  id                   String                      @id @default(cuid())
-  marketplaceAccountId String                      @unique
-  credentials          Json
-  environment          MarketplaceEnvironment      @default(PRODUCTION)
-  status               MarketplaceConnectionStatus @default(NOT_CONNECTED)
-  lastConnectedAt      DateTime?
-  lastSyncAt           DateTime?
-  lastError            String?
-  createdAt            DateTime                    @default(now())
-  updatedAt            DateTime                    @updatedAt
-  marketplaceAccount   MarketplaceAccount          @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+  id                    String                      @id @default(cuid())
+  marketplaceAccountId  String                      @unique
+  credentials           Json
+  environment           MarketplaceEnvironment      @default(PRODUCTION)
+  status                MarketplaceConnectionStatus @default(NOT_CONNECTED)
+  encryptedRefreshToken String?                     @db.Text
+  tokenMetadata         Json?
+  grantedPermissions    String[]                    @default([])
+  marketplaceRegion     String?                     @default("eu-west-1")
+  defaultMarketplaceId  String?
+  authorizedAt          DateTime?
+  lastConnectedAt       DateTime?
+  lastSyncAt            DateTime?
+  lastError             String?
+  lastOrderSyncAt       DateTime?
+  lastInventorySyncAt   DateTime?
+  lastProductSyncAt     DateTime?
+  createdAt             DateTime                    @default(now())
+  updatedAt             DateTime                    @updatedAt
+  marketplaceAccount    MarketplaceAccount          @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  @@index([status])
 }
 
 model Order {
@@ -797,6 +819,16 @@ model Order {
   courierName          String?
   trackingId           String?
   notes                String?
+  amazonOrderStatus    String?
+  fulfillmentChannel   String?
+  salesChannel         String?
+  orderType            String?
+  earliestShipDate     DateTime?
+  latestShipDate       DateTime?
+  isBusinessOrder      Boolean             @default(false)
+  isPrime              Boolean             @default(false)
+  purchaseDate         DateTime?
+  shipServiceLevel     String?
   createdAt            DateTime            @default(now())
   updatedAt            DateTime            @updatedAt
   marketplaceAccount   MarketplaceAccount? @relation(fields: [marketplaceAccountId], references: [id])
@@ -809,25 +841,35 @@ model Order {
   @@index([paymentStatus])
   @@index([channelOrderId])
   @@index([trackingId])
+  @@index([marketplaceAccountId])
+  @@index([amazonOrderStatus])
 }
 
 model OrderItem {
-  id               String          @id @default(cuid())
-  orderId          String
-  productVariantId String?
-  productName      String
-  sku              String
-  quantity         Int             @default(1)
-  unitPrice        Float           @default(0)
-  totalPrice       Float           @default(0)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
-  order            Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
-  productVariant   ProductVariant? @relation(fields: [productVariantId], references: [id])
+  id                  String          @id @default(cuid())
+  orderId             String
+  productVariantId    String?
+  productName         String
+  sku                 String
+  quantity            Int             @default(1)
+  unitPrice           Float           @default(0)
+  totalPrice          Float           @default(0)
+  amazonOrderItemCode String?
+  asin                String?
+  sellerSku           String?
+  itemTax             Float?          @default(0)
+  shippingPrice       Float?          @default(0)
+  shippingTax         Float?          @default(0)
+  createdAt           DateTime        @default(now())
+  updatedAt           DateTime        @updatedAt
+  order               Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  productVariant      ProductVariant? @relation(fields: [productVariantId], references: [id])
 
   @@index([orderId])
   @@index([productVariantId])
   @@index([sku])
+  @@index([asin])
+  @@index([amazonOrderItemCode])
 }
 
 model LabelTemplate {
@@ -1838,4 +1880,121 @@ model ClientConfiguration {
   workspaceSuperAdmin       User     @relation("WorkspaceClientConfig", fields: [workspaceSuperAdminId], references: [id], onDelete: Cascade)
 
   @@index([workspaceSuperAdminId])
+}
+
+// ==================================================================================
+// ========================= AMAZON SP-API INTEGRATION MODELS =======================
+// ==================================================================================
+
+model AmazonSellerMarketplace {
+  id                    String             @id @default(cuid())
+  marketplaceAccountId  String
+  marketplaceId         String             // e.g. "A21TJRUUN4KGV"
+  countryCode           String             @db.VarChar(10) // "IN", "US", etc.
+  name                  String             // "Amazon.in", "Amazon.com"
+  currency              String             @db.VarChar(10) // "INR", "USD"
+  domainName            String?            // "amazon.in"
+  isParticipating       Boolean            @default(true)
+  hasSuspendedListings  Boolean            @default(false)
+  createdAt             DateTime           @default(now())
+  updatedAt             DateTime           @updatedAt
+  marketplaceAccount    MarketplaceAccount @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([marketplaceAccountId, marketplaceId])
+  @@index([marketplaceAccountId])
+  @@index([marketplaceId])
+  @@map("amazon_seller_marketplaces")
+}
+
+model AmazonSyncLog {
+  id                    String              @id @default(cuid())
+  userId                String
+  marketplaceAccountId  String
+  syncType              String              // "ORDERS", "INVENTORY", "PRODUCTS", "REPORTS", "SHIPMENTS"
+  status                String              // "STARTED", "SUCCESS", "FAILED", "PARTIAL"
+  startedAt             DateTime            @default(now())
+  completedAt           DateTime?
+  itemsProcessed        Int                 @default(0)
+  itemsCreated          Int                 @default(0)
+  itemsUpdated          Int                 @default(0)
+  itemsFailed           Int                 @default(0)
+  errorMessage          String?
+  details               Json?
+  triggeredBy           String              @default("AUTOMATIC") // "AUTOMATIC", "MANUAL"
+  createdAt             DateTime            @default(now())
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketplaceAccount    MarketplaceAccount  @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([syncType])
+  @@index([status])
+  @@index([startedAt])
+  @@map("amazon_sync_logs")
+}
+
+model AmazonWebhookEvent {
+  id                    String              @id @default(cuid())
+  userId                String?
+  marketplaceAccountId  String?
+  notificationId        String?             @unique
+  notificationType      String              // e.g. "ORDER_CHANGE", "BFN_INVENTORY_AVAILABILITY_CHANGE"
+  payload               Json
+  status                String              @default("RECEIVED") // "RECEIVED", "PROCESSED", "FAILED", "IGNORED"
+  processedAt           DateTime?
+  errorMessage          String?
+  createdAt             DateTime            @default(now())
+  user                  User?               @relation(fields: [userId], references: [id], onDelete: SetNull)
+  marketplaceAccount    MarketplaceAccount? @relation(fields: [marketplaceAccountId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([notificationType])
+  @@index([status])
+  @@index([createdAt])
+  @@map("amazon_webhook_events")
+}
+
+model AmazonReportJob {
+  id                    String              @id @default(cuid())
+  userId                String
+  marketplaceAccountId  String
+  reportType            String              // e.g. "GET_FLAT_FILE_OPEN_LISTINGS_DATA"
+  reportId              String?
+  reportDocumentId      String?
+  status                String              @default("SUBMITTED") // "SUBMITTED", "IN_QUEUE", "IN_PROGRESS", "DONE", "CANCELLED", "FATAL"
+  parameters            Json?
+  requestedAt           DateTime            @default(now())
+  completedAt           DateTime?
+  downloadedPath        String?
+  errorMessage          String?
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketplaceAccount    MarketplaceAccount  @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([reportType])
+  @@index([status])
+  @@map("amazon_report_jobs")
+}
+
+model AmazonNotificationSubscription {
+  id                    String              @id @default(cuid())
+  userId                String
+  marketplaceAccountId  String
+  subscriptionId        String?
+  destinationId         String?
+  notificationType      String
+  isActive              Boolean             @default(true)
+  createdAt             DateTime            @default(now())
+  updatedAt             DateTime            @updatedAt
+  user                  User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketplaceAccount    MarketplaceAccount  @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([marketplaceAccountId, notificationType])
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@map("amazon_notification_subscriptions")
 }

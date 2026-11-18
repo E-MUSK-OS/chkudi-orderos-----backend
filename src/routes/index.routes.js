@@ -41,6 +41,7 @@ import clientConfigurationRoutes from "./clientConfiguration.routes.js";
 import requestedPoRoutes from "./requestedPo.routes.js";
 import settingMastersRoutes from "./settingMasters.routes.js";
 import contactRoutes from "./contact.routes.js";
+import amazonRoutes from "../modules/amazon/index.js";
 
 const router = Router();
 
@@ -90,5 +91,6 @@ router.use("/client-configuration", clientConfigurationRoutes);
 router.use("/requested-pos", requestedPoRoutes);
 router.use("/setting-masters", settingMastersRoutes);
 router.use("/contact", contactRoutes);
+router.use("/amazon", amazonRoutes);
 
 export default router;
