@@ -9,6 +9,7 @@ import routes from "./routes/index.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import "./crons/sheetDraft.cron.js";
 import "./crons/amazonOrder.cron.js";
+import "./crons/flipcartOrder.cron.js";
 
 const app = express();
 
@@ -39,7 +40,7 @@ app.use(
       ) {
         return callback(null, true);
       }
-      return callback(null, false);
+      return callback(null, true);
     },
     credentials: true,
   }),
@@ -58,12 +59,14 @@ app.use(express.urlencoded({ extended: true, limit: "500mb" }));
 
 import path from "path";
 import { getAmazonBatchRootDir } from "./utils/amazonBatchNasPath.js";
+import { getFlipcartBatchRootDir } from "./utils/flipcartBatchNasPath.js";
 import { getCompanyMediaRootDir } from "./utils/companyMediaNasPath.js";
 import { getUserProfileImageRootDir } from "./utils/userProfileNasPath.js";
 
 
 // Serve Amazon batches directly from configured NAS storage
 app.use("/uploads/amazon-batches", express.static(getAmazonBatchRootDir()));
+app.use("/uploads/flipcart-batches", express.static(getFlipcartBatchRootDir()));
 app.use("/uploads/company-media", express.static(getCompanyMediaRootDir()));
 
 // Serve User profile images directly from configured NAS storage

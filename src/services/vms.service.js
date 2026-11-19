@@ -1,4 +1,5 @@
 import { getIO } from "../socket/socket.js";
+import { syncVmsToFlipcartAwb } from "./crossModuleSync.service.js";
 import {
   createScan,
   getScanById,
@@ -411,6 +412,18 @@ export const updatePackingScanStatusService = async ({
     console.log(`📦 Tracking update sent to user:${userId} - ${trackingId}`);
   } catch (error) {
     console.error("❌ Tracking socket event failed:", error);
+  }
+
+  // Cross-Module Sync: If this scan belongs to a Flipkart account/order, update FlipcartOrders to SCANNED
+  // Other marketplaces (Amazon, Meesho, etc.) remain completely untouched as they are
+  try {
+    syncVmsToFlipcartAwb({
+      userId,
+      trackingId,
+      accountName: scan.account?.accountName,
+    });
+  } catch (syncErr) {
+    console.warn("⚠️ Cross-sync to Flipkart Order failed:", syncErr.message);
   }
 
   return {

@@ -81,7 +81,10 @@ model User {
   amazonDailyOrderSummaries AmazonDailyOrderSummary[]
   amazonOrders              AmazonOrder[]
   amazonProcessBatches      AmazonProcessBatch[]
+  flipcartOrders            FlipcartOrder[]
+  flipcartProcessBatches    FlipcartProcessBatch[]
   myntraImports             MyntraImport[]
+  flipcartImports           FlipcartImport[]
   companyEntities           Company[]                 @relation("UserCompanyEntities")
   companyBranches           CompanyBranch[]
   employees                 Employee[]
@@ -880,6 +883,22 @@ model MyntraImport {
   @@map("myntra_imports")
 }
 
+model FlipcartImport {
+  id          String   @id @default(cuid())
+  fsn         String
+  sku         String
+  rackAddress String?
+  userId      String
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([fsn])
+  @@index([sku])
+  @@map("FlipcartImports")
+}
+
 model AmazonOrder {
   id                String              @id @default(cuid())
   invoice           String
@@ -941,6 +960,61 @@ model AmazonProcessBatch {
   @@index([createdAt])
   @@index([expiresAt])
   @@map("amazon_process_batches")
+}
+
+model FlipcartOrder {
+  id                String                @id @default(cuid())
+  orderId           String
+  awb               String
+  fsn               String
+  sku               String
+  customer          String
+  totalQuantity     Int                   @default(1)
+  packingScanStatus String                @default("PENDING")
+  userId            String
+  batchId           String?
+  batch             FlipcartProcessBatch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt         DateTime              @default(now())
+  updatedAt         DateTime              @updatedAt
+  expiresAt         DateTime
+
+  @@index([userId])
+  @@index([batchId])
+  @@index([orderId])
+  @@index([awb])
+  @@index([packingScanStatus])
+  @@index([createdAt])
+  @@index([expiresAt])
+  @@map("FlipcartOrders")
+}
+
+model FlipcartProcessBatch {
+  id                    String          @id @default(cuid())
+  batchNumber           String?
+  batchDate             DateTime
+  totalOrders           Int             @default(0)
+  pdfFileName           String?
+  summary               Json
+  results               Json
+  shippingLabelsPdfPath String?
+  shippingLabelsPdfUrl  String?
+  taxInvoicesPdfPath    String?
+  taxInvoicesPdfUrl     String?
+  originalPdfPath       String?
+  originalPdfUrl        String?
+  userId                String
+  createdAt             DateTime        @default(now())
+  updatedAt             DateTime        @updatedAt
+  expiresAt             DateTime
+  flipcartOrders        FlipcartOrder[]
+  user                  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([batchDate])
+  @@index([createdAt])
+  @@index([expiresAt])
+  @@map("Flipcart_HistoryDropDown_ProcessBatch")
 }
 
 model AmazonDailyOrderSummary {
@@ -1738,6 +1812,7 @@ enum Role {
   USER
   ADMIN
   SUPERADMIN
+  SUPER_ADMIN
 }
 
 enum OtpPurpose {

@@ -21,6 +21,10 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "order-process/myntra/invoice-formatter": "order-process/myntra/invoice-formatter",
   "order-process/amazon/order-process": "order-process/amazon/order-process",
   "order-process/amazon/awb-scan": "order-process/amazon/awb-scan",
+  "order-process/flipkart/order-process": "order-process/flipkart/order-process",
+  "order-process/flipkart/awb-scan": "order-process/flipkart/awb-scan",
+  "order-process/flipcart/order-process": "order-process/flipkart/order-process",
+  "order-process/flipcart/awb-scan": "order-process/flipkart/awb-scan",
   "products-analytics/amazon": "products-analytics/amazon",
   "transaction/sales/po-based": "transaction/sales/po-based",
   "offline-sales/sales-challan": "offline-sales/sales-challan",
@@ -43,6 +47,8 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   vms_tracking: "vms/scans/trackingid-scan",
   products_profile: "settings/manage-product",
   order_process_amazon: "order-process/amazon/order-process",
+  order_process_flipkart: "order-process/flipkart/order-process",
+  order_process_flipcart: "order-process/flipkart/order-process",
   order_process_myntra: "order-process/myntra/myntra-picklist",
   warehouse_inventory: "products/inventory",
   sku_mapping: "settings/labels/label-print",
@@ -154,6 +160,53 @@ export const requirePermission = (resourceId, action) => {
       });
     } catch (err) {
       console.error("Permission check error:", err);
+      return res.status(500).json({
+        success: false,
+        message: "Internal server error during authorization check",
+      });
+    }
+  };
+};
+
+/**
+ * Checks if a user has at least one of the specified permissions.
+ * @param {Array<[string, "create" | "read" | "update" | "delete"]>} permissionRules
+ */
+export const requireAnyPermission = (permissionRules) => {
+  return (req, res, next) => {
+    try {
+      const user = req.user;
+      if (!user) {
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required",
+        });
+      }
+
+      if (user.role === "SUPERADMIN") {
+        return next();
+      }
+
+      for (const [resourceId, action] of permissionRules) {
+        let passed = false;
+        const fakeNext = () => {
+          passed = true;
+        };
+        const fakeRes = {
+          status: () => ({ json: () => {} }),
+        };
+        requirePermission(resourceId, action)(req, fakeRes, fakeNext);
+        if (passed) {
+          return next();
+        }
+      }
+
+      return res.status(403).json({
+        success: false,
+        message: "Access denied. Insufficient permissions.",
+      });
+    } catch (err) {
+      console.error("Permission check error in requireAnyPermission:", err);
       return res.status(500).json({
         success: false,
         message: "Internal server error during authorization check",
