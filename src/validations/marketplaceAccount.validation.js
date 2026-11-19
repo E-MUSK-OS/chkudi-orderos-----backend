@@ -38,3 +38,19 @@ export const createMarketplaceAccountSchema = z.object({
 
 export const updateMarketplaceAccountSchema =
   createMarketplaceAccountSchema.partial();
+
+// ==================================================================================
+// =================== CONNECT MYNTRA ACCOUNT =======================================
+// ==================================================================================
+
+export const connectMyntraAccountSchema = z.object({
+  secretKey: z
+    .string()
+    .trim()
+    .min(1, "Secret key is required."),
+
+  merchantId: z
+    .string()
+    .trim()
+    .min(1, "Merchant ID is required."),
+});

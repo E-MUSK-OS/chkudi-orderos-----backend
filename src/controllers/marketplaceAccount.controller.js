@@ -5,11 +5,15 @@ import {
   updateMarketplaceAccountService,
   deleteMarketplaceAccountService,
   toggleMarketplaceAccountStatusService,
+  connectMyntraAccountService,
+  disconnectMarketplaceAccountService,
+  getMarketplaceConnectionService,
 } from "../services/marketplaceAccount.service.js";
 
 import {
   createMarketplaceAccountSchema,
   updateMarketplaceAccountSchema,
+  connectMyntraAccountSchema,
 } from "../validations/marketplaceAccount.validation.js";
 
 // ==================================================================================
@@ -153,6 +157,68 @@ export const toggleMarketplaceAccountStatus = async (
         account.isActive ? "activated" : "deactivated"
       } successfully.`,
       data: account,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==================================================================================
+// ====================== CONNECT MYNTRA ACCOUNT ====================================
+// ==================================================================================
+
+export const connectMyntraAccount = async (req, res, next) => {
+  try {
+    const data = connectMyntraAccountSchema.parse(req.body);
+
+    const result = await connectMyntraAccountService(
+      req.params.id,
+      req.user.id,
+      data
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Myntra connected successfully.",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==================================================================================
+// ==================== DISCONNECT MARKETPLACE ACCOUNT ==============================
+// ==================================================================================
+
+export const disconnectMarketplaceAccount = async (req, res, next) => {
+  try {
+    await disconnectMarketplaceAccountService(req.params.id, req.user.id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Marketplace disconnected successfully.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ==================================================================================
+// ==================== GET MARKETPLACE CONNECTION ==================================
+// ==================================================================================
+
+export const getMarketplaceConnection = async (req, res, next) => {
+  try {
+    const connection = await getMarketplaceConnectionService(
+      req.params.id,
+      req.user.id
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Marketplace connection fetched successfully.",
+      data: connection,
     });
   } catch (error) {
     next(error);

@@ -9,6 +9,9 @@ import {
   updateMarketplaceAccount,
   deleteMarketplaceAccount,
   toggleMarketplaceAccountStatus,
+  connectMyntraAccount,
+  disconnectMarketplaceAccount,
+  getMarketplaceConnection,
 } from "../controllers/marketplaceAccount.controller.js";
 
 const router = Router();
@@ -31,6 +34,15 @@ router.patch("/:id", verifyJWT, updateMarketplaceAccount);
 
 // Toggle Marketplace Account Status
 router.patch("/:id/status", verifyJWT, toggleMarketplaceAccountStatus);
+
+// Connect Myntra Marketplace
+router.post("/:id/connect-myntra", verifyJWT, connectMyntraAccount);
+
+// Disconnect Marketplace Account
+router.post("/:id/disconnect", verifyJWT, disconnectMarketplaceAccount);
+
+// Get Marketplace Connection Details
+router.get("/:id/connection", verifyJWT, getMarketplaceConnection);
 
 // Delete Marketplace Account
 router.delete("/:id", verifyJWT, deleteMarketplaceAccount);

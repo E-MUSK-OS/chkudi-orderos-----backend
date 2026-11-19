@@ -781,6 +781,8 @@ model MarketplaceAccount {
 model MarketplaceConnection {
   id                    String                      @id @default(cuid())
   marketplaceAccountId  String                      @unique
+  userId                String?
+  userName              String?
   credentials           Json
   environment           MarketplaceEnvironment      @default(PRODUCTION)
   status                MarketplaceConnectionStatus @default(NOT_CONNECTED)
@@ -801,6 +803,7 @@ model MarketplaceConnection {
   marketplaceAccount    MarketplaceAccount          @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
 
   @@index([status])
+  @@index([userId])
 }
 
 model Order {

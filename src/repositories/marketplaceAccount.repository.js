@@ -6,6 +6,7 @@ import prisma from "../config/prisma.js";
 
 const marketplaceAccountInclude = {
   marketplace: true,
+  connection: true,
 };
 
 // ==================================================================================
