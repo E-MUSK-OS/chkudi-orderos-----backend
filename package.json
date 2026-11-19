@@ -8,6 +8,7 @@
     "start": "node src/server.js",
     "start:ws": "node src/ws-server.js",
     "build": "node node_modules/prisma/build/index.js generate",
+    "test": "node --test test/**/*.test.js",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
