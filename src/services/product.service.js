@@ -753,19 +753,19 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
           if (!colorAttr && color) {
             colorAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Colour" },
+              data: { productId: product.id, userId, attributeName: "Colour" },
             });
             product.attributes.push(colorAttr);
           }
           if (!sizeAttr && size) {
             sizeAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Size" },
+              data: { productId: product.id, userId, attributeName: "Size" },
             });
             product.attributes.push(sizeAttr);
           }
           if (!genderAttr && gender) {
             genderAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Gender" },
+              data: { productId: product.id, userId, attributeName: "Gender" },
             });
             product.attributes.push(genderAttr);
           }
@@ -813,6 +813,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 data: {
                   productVariantId: existingVariant.id,
                   productAttributeId: sizeAttr.id,
+                  userId: product.userId || userId,
                   attributeValue: size,
                 },
               });
@@ -837,6 +838,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 data: {
                   productVariantId: existingVariant.id,
                   productAttributeId: genderAttr.id,
+                  userId: product.userId || userId,
                   attributeValue: gender,
                 },
               });
@@ -857,6 +859,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               pAttr = await prisma.productAttribute.create({
                 data: {
                   productId: product.id,
+                  userId: product.userId || userId,
                   attributeName: dynCol.headerName,
                 },
               });
@@ -880,6 +883,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 data: {
                   productVariantId: existingVariant.id,
                   productAttributeId: pAttr.id,
+                  userId: product.userId || userId,
                   attributeValue: val,
                 },
               });
@@ -1038,19 +1042,19 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
           if (!colorAttr && color) {
             colorAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Colour" },
+              data: { productId: product.id, userId, attributeName: "Colour" },
             });
             product.attributes.push(colorAttr);
           }
           if (!sizeAttr && size) {
             sizeAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Size" },
+              data: { productId: product.id, userId, attributeName: "Size" },
             });
             product.attributes.push(sizeAttr);
           }
           if (!genderAttr && gender) {
             genderAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, attributeName: "Gender" },
+              data: { productId: product.id, userId, attributeName: "Gender" },
             });
             product.attributes.push(genderAttr);
           }
@@ -1059,6 +1063,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           const createdVariant = await prisma.productVariant.create({
             data: {
               productId: product.id,
+              userId,
               variantSku,
               asin: asin || null,
               myntraSku: myntraSku || null,
@@ -1071,30 +1076,33 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           // Link variant attributes
           if (color && colorAttr) {
             await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: colorAttr.id,
-                attributeValue: color,
-              },
-            });
+                data: {
+                  productVariantId: createdVariant.id,
+                  productAttributeId: colorAttr.id,
+                  userId,
+                  attributeValue: color,
+                },
+              });
           }
           if (size && sizeAttr) {
             await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: sizeAttr.id,
-                attributeValue: size,
-              },
-            });
+                data: {
+                  productVariantId: createdVariant.id,
+                  productAttributeId: sizeAttr.id,
+                  userId,
+                  attributeValue: size,
+                },
+              });
           }
           if (gender && genderAttr) {
             await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: genderAttr.id,
-                attributeValue: gender,
-              },
-            });
+                data: {
+                  productVariantId: createdVariant.id,
+                  productAttributeId: genderAttr.id,
+                  userId,
+                  attributeValue: gender,
+                },
+              });
           }
 
           // Link dynamic attributes
@@ -1111,6 +1119,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               pAttr = await prisma.productAttribute.create({
                 data: {
                   productId: product.id,
+                  userId: product.userId || userId,
                   attributeName: dynCol.headerName,
                 },
               });

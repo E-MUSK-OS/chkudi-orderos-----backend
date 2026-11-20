@@ -35,6 +35,11 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "settings/labels/label-config": "settings/labels/label-config",
   "settings/labels/label-print": "settings/labels/label-print",
   "settings/manage-users": "settings/manage-users",
+  "/dashboard/settings/manage-users/user-profile": "settings/manage-users",
+  "/dashboard/settings/manage-users/user-profile/create-user": "settings/manage-users",
+  "settings/manage-users/user-profile": "settings/manage-users",
+  "settings/manage-users/user-profile/create-user": "settings/manage-users",
+  "manage-users": "settings/manage-users",
   profile: "profile",
   warehouse: "warehouse",
   wallet: "wallet",
@@ -90,34 +95,27 @@ export const requirePermission = (resourceId, action) => {
           if (Array.isArray(rightsList) && rightsList.length > 0) {
             const cleanQuery = resourceId.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
 
-            // Find matching permission entry (prefer exact, then prefix, then substring)
-            let perm = rightsList.find((p) => {
+            // Find all matching permission entries (exact, slug-mapped, prefix, substring)
+            const matchingPerms = rightsList.filter((p) => {
               if (!p || !p.id) return false;
               const cleanId = p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
               const cleanPath = (p.path || "").replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
-              return cleanId === cleanQuery || cleanPath === cleanQuery || (PERMISSION_ID_TO_PAGE_SLUG[p.id] || "").toLowerCase() === cleanQuery;
+              const mapped = (PERMISSION_ID_TO_PAGE_SLUG[p.id] || "").toLowerCase();
+              return (
+                cleanId === cleanQuery ||
+                cleanPath === cleanQuery ||
+                mapped === cleanQuery ||
+                cleanId.startsWith(cleanQuery) ||
+                cleanQuery.startsWith(cleanId) ||
+                cleanPath.startsWith(cleanQuery) ||
+                cleanQuery.startsWith(cleanPath) ||
+                cleanId.includes(cleanQuery) ||
+                cleanQuery.includes(cleanId)
+              );
             });
 
-            if (!perm) {
-              perm = rightsList.find((p) => {
-                if (!p || !p.id) return false;
-                const cleanId = p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
-                const cleanPath = (p.path || "").replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
-                return cleanId.startsWith(cleanQuery) || cleanQuery.startsWith(cleanId) ||
-                       cleanPath.startsWith(cleanQuery) || cleanQuery.startsWith(cleanPath);
-              });
-            }
-
-            if (!perm) {
-              perm = rightsList.find((p) => {
-                if (!p || !p.id) return false;
-                const cleanId = p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
-                return cleanId.includes(cleanQuery) || cleanQuery.includes(cleanId);
-              });
-            }
-
-            if (perm) {
-              const isAllowed = Boolean(perm[action]);
+            if (matchingPerms.length > 0) {
+              const isAllowed = matchingPerms.some((p) => Boolean(p[action]));
               if (isAllowed) {
                 return next();
               }

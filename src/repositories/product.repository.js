@@ -79,6 +79,7 @@ export const createProduct = async (data) => {
       await tx.productAttribute.createMany({
         data: validAttributes.map((attribute) => ({
           productId: product.id,
+          userId: product.userId,
           attributeName: attribute.attributeName.trim(),
         })),
         skipDuplicates: true,
@@ -87,6 +88,7 @@ export const createProduct = async (data) => {
       createdAttributes = await tx.productAttribute.findMany({
         where: {
           productId: product.id,
+          userId: product.userId,
         },
       });
     }
@@ -126,7 +128,10 @@ export const createProduct = async (data) => {
         const variant = await tx.productVariant.create({
           data: {
             productId: product.id,
+            userId: product.userId,
             variantSku: autoVariantSku,
+            cost: Number(product.productCost) || 0,
+            mrp: Number(product.mrp) || 0,
             myntraSku: product.myntraSku,
             fsnCode: product.fsnCode,
             asin: product.asin,
@@ -139,6 +144,7 @@ export const createProduct = async (data) => {
           data: combo.map((va) => ({
             productVariantId: variant.id,
             productAttributeId: va.productAttributeId,
+            userId: product.userId,
             attributeValue: va.attributeValue,
 
           })),
@@ -148,7 +154,10 @@ export const createProduct = async (data) => {
       const baseVariant = await tx.productVariant.create({
         data: {
           productId: product.id,
+          userId: product.userId,
           variantSku: product.masterSku,
+          cost: Number(product.productCost) || 0,
+          mrp: Number(product.mrp) || 0,
           myntraSku: product.myntraSku,
           fsnCode: product.fsnCode,
           asin: product.asin,
@@ -161,6 +170,7 @@ export const createProduct = async (data) => {
         .map((a) => ({
           productVariantId: baseVariant.id,
           productAttributeId: a.productAttributeId,
+          userId: product.userId,
           attributeValue: a.parts[0],
         }));
       if (validAttrsToLink.length > 0) {
@@ -286,12 +296,13 @@ export const updateProduct = async (id, data) => {
     // Update Product
     // ======================================================
 
-    await tx.product.update({
+    const updatedProduct = await tx.product.update({
       where: {
         id,
       },
       data: updateData,
     });
+    const currentUserId = updatedProduct.userId;
 
     // ======================================================
     // Existing Attributes
@@ -368,6 +379,7 @@ export const updateProduct = async (id, data) => {
       await tx.productAttribute.createMany({
         data: newAttributes.map((attribute) => ({
           productId: id,
+          userId: currentUserId,
           attributeName: attribute.attributeName.trim(),
         })),
         skipDuplicates: true,
@@ -575,6 +587,7 @@ export const updateProduct = async (id, data) => {
                     data: {
                       productVariantId: matched.id,
                       productAttributeId: ca.productAttributeId,
+                      userId: currentUserId,
                       attributeValue: ca.attributeValue,
                     },
                   })
@@ -672,6 +685,7 @@ export const updateProduct = async (id, data) => {
                   data: {
                     productVariantId: variant.id,
                     productAttributeId: ca.productAttributeId,
+                    userId: currentUserId,
                     attributeValue: ca.attributeValue,
                   },
                 })
@@ -730,7 +744,10 @@ export const updateProduct = async (id, data) => {
             const newVar = await tx.productVariant.create({
               data: {
                 productId: id,
+                userId: currentUserId,
                 variantSku: targetSku,
+                cost: Number(activeProduct?.productCost) || 0,
+                mrp: Number(activeProduct?.mrp) || 0,
                 myntraSku: activeProduct?.myntraSku,
                 fsnCode: activeProduct?.fsnCode,
                 asin: activeProduct?.asin,
@@ -745,6 +762,7 @@ export const updateProduct = async (id, data) => {
                 .map((ca) => ({
                   productVariantId: newVar.id,
                   productAttributeId: ca.productAttributeId,
+                  userId: currentUserId,
                   attributeValue: ca.attributeValue,
                 })),
             });

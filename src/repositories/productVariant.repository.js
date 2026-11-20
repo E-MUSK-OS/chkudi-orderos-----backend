@@ -66,8 +66,20 @@ export const findProductVariantBySku = async (productId, variantSku) => {
 export const createProductVariant = async (data, tx = prisma) => {
   const { attributes = [], ...variantData } = data;
 
+  let targetUserId = variantData.userId;
+  if (!targetUserId && variantData.productId) {
+    const parentProd = await tx.product.findUnique({
+      where: { id: variantData.productId },
+      select: { userId: true },
+    });
+    targetUserId = parentProd?.userId;
+  }
+
   const variant = await tx.productVariant.create({
-    data: variantData,
+    data: {
+      ...variantData,
+      userId: targetUserId,
+    },
   });
 
   const finalAttributes = [...attributes];
@@ -113,6 +125,7 @@ export const createProductVariant = async (data, tx = prisma) => {
       data: finalAttributes.map((attribute) => ({
         productVariantId: variant.id,
         productAttributeId: attribute.productAttributeId,
+        userId: targetUserId,
         attributeValue: attribute.attributeValue,
       })),
     });
@@ -196,6 +209,11 @@ export const updateProductVariant = async (id, userId, data) => {
           userId,
         },
       },
+      include: {
+        product: {
+          select: { userId: true },
+        },
+      },
     });
 
     if (!existing) {
@@ -210,17 +228,47 @@ export const updateProductVariant = async (id, userId, data) => {
     });
 
     if (data.attributes !== undefined) {
+      // Find existing attributes on this variant before deleting
+      const currentAttrs = await tx.productVariantAttribute.findMany({
+        where: { productVariantId: id },
+        include: { productAttribute: true },
+      });
+
+      // Merge incoming attributes with existing essential attributes (Color, Size) if missing in incoming
+      const finalAttrs = [...attributes];
+      const incomingAttrIds = new Set(
+        attributes.map((a) => a.productAttributeId).filter(Boolean)
+      );
+
+      for (const cur of currentAttrs) {
+        const attrName = (cur.productAttribute?.attributeName || "")
+          .toLowerCase()
+          .trim();
+        // If incoming attributes does not specify Color or Size, but variant already has it, preserve it!
+        if (
+          ["colour", "color", "size"].includes(attrName) &&
+          !incomingAttrIds.has(cur.productAttributeId)
+        ) {
+          finalAttrs.push({
+            productAttributeId: cur.productAttributeId,
+            attributeValue: cur.attributeValue,
+          });
+          incomingAttrIds.add(cur.productAttributeId);
+        }
+      }
+
       await tx.productVariantAttribute.deleteMany({
         where: {
           productVariantId: id,
         },
       });
 
-      if (attributes.length > 0) {
+      if (finalAttrs.length > 0) {
         await tx.productVariantAttribute.createMany({
-          data: attributes.map((attribute) => ({
+          data: finalAttrs.map((attribute) => ({
             productVariantId: id,
             productAttributeId: attribute.productAttributeId,
+            userId: existing.userId || existing.product?.userId || userId,
             attributeValue: attribute.attributeValue,
           })),
         });
@@ -335,9 +383,10 @@ export const getProductVariantsByProductId = async (productId, userId) => {
       },
     },
 
-    orderBy: {
-      createdAt: "asc",
-    },
+    orderBy: [
+      { createdAt: "asc" },
+      { variantSku: "asc" },
+    ],
   });
 };
 

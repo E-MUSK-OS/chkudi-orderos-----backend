@@ -35,6 +35,9 @@ export const createProductVariantSchema = z.object({
 
   generateBarcode: z.string().trim().optional().nullable(),
 
+  cost: z.coerce.number().min(0, "Cost must be a positive number.").optional().nullable(),
+  mrp: z.coerce.number().min(0, "MRP must be a positive number.").optional().nullable(),
+
   isActive: z.boolean().optional(),
 
   attributes: z.array(attributeSchema).optional().default([]),

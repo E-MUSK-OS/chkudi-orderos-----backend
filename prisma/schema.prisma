@@ -94,6 +94,9 @@ model User {
   employees                 Employee[]
   requestedPos              RequestedPO[]
   clientConfiguration       ClientConfiguration?      @relation("WorkspaceClientConfig")
+  productAttributes         ProductAttribute[]
+  productVariants           ProductVariant[]
+  productVariantAttributes  ProductVariantAttribute[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -420,13 +423,16 @@ model ProductAttribute {
   id                String                    @id @default(cuid())
   attributeName     String
   productId         String
+  userId            String?
   createdAt         DateTime                  @default(now())
   updatedAt         DateTime                  @updatedAt
   product           Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user              User?                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   variantAttributes ProductVariantAttribute[]
 
   @@unique([productId, attributeName])
   @@index([productId])
+  @@index([userId])
 }
 
 model ProductVariant {
@@ -434,6 +440,7 @@ model ProductVariant {
   variantSku         String
   isActive           Boolean                   @default(true)
   productId          String
+  userId             String?
   createdAt          DateTime                  @default(now())
   updatedAt          DateTime                  @updatedAt
   asin               String?
@@ -443,14 +450,18 @@ model ProductVariant {
   generateBarcode    String?                   @default("No")
   imageUrl           String?
   imgfileurl         String?
+  cost               Float?                    @default(0)
+  mrp                Float?                    @default(0)
   orderItems         OrderItem[]
   inventories        ProductInventory[]
   product            Product                   @relation(fields: [productId], references: [id], onDelete: Cascade)
+  user               User?                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   attributes         ProductVariantAttribute[]
   stockTransferItems StockTransferItem[]
 
   @@unique([productId, variantSku])
   @@index([productId])
+  @@index([userId])
 }
 
 model ProductVariantAttribute {
@@ -460,12 +471,15 @@ model ProductVariantAttribute {
   createdAt          DateTime         @default(now())
   updatedAt          DateTime         @updatedAt
   productAttributeId String
+  userId             String?
   productAttribute   ProductAttribute @relation(fields: [productAttributeId], references: [id], onDelete: Cascade)
   productVariant     ProductVariant   @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
+  user               User?            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([productVariantId, productAttributeId])
   @@index([productVariantId])
   @@index([productAttributeId])
+  @@index([userId])
 }
 
 // ==================================================================================

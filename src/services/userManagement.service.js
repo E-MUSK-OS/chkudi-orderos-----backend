@@ -243,8 +243,8 @@ export const getManagedUsersService = async ({
   page,
   limit,
 }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   const result = await findManagedUsers({
@@ -262,8 +262,8 @@ export const getManagedUsersService = async ({
 };
 
 export const getUserByIdService = async ({ id, requestingUser }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   const user = await findUserById(id);
@@ -277,7 +277,7 @@ export const getUserByIdService = async ({ id, requestingUser }) => {
     requestingUser.superAdminId ||
     requestingUser.userMapping?.superAdminId;
 
-  if (!workspaceSaId && requestingUser.role === "ADMIN") {
+  if (!workspaceSaId && (requestingUser.role === "ADMIN" || requestingUser.role === "USER")) {
     const adminRecord = await prisma.user.findUnique({
       where: { id: viewerId },
       select: {
@@ -319,7 +319,7 @@ export const getUserByIdService = async ({ id, requestingUser }) => {
     if (!isUnderHierarchy) {
       throw new Error("Access denied. You can only view users under your account.");
     }
-  } else if (requestingUser.role === "ADMIN") {
+  } else if (requestingUser.role === "ADMIN" || requestingUser.role === "USER") {
     const isUnderHierarchy =
       user.id === viewerId ||
       user.id === workspaceSaId ||
@@ -339,8 +339,8 @@ export const getUserByIdService = async ({ id, requestingUser }) => {
 };
 
 export const createUserService = async ({ requestingUser, data }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   // Non-superadmin cannot create SUPERADMIN accounts
@@ -362,6 +362,85 @@ export const createUserService = async ({ requestingUser, data }) => {
   const username = await generateUniqueUsername(fullName || data.email.split("@")[0]);
   const hashedPassword = await bcrypt.hash(data.password, 10);
 
+  // Rights & allowedPages initialization with read-only manage users default
+  let userRights = data.rights || null;
+  let userAllowedPages = Array.isArray(data.allowedPages) ? [...data.allowedPages] : [];
+
+  if (userRights) {
+    try {
+      const parsed = typeof userRights === "string" ? JSON.parse(userRights) : userRights;
+      if (Array.isArray(parsed)) {
+        const hasManageUsers = parsed.some((p) => {
+          if (!p || !p.id) return false;
+          const cleanId = p.id.toLowerCase();
+          return cleanId.includes("manage-users") || cleanId.includes("user-profile");
+        });
+        if (!hasManageUsers) {
+          parsed.push(
+            {
+              id: "settings/manage-users",
+              path: "/dashboard/settings/manage-users/user-profile",
+              create: false,
+              read: true,
+              update: false,
+              delete: false,
+            },
+            {
+              id: "settings/manage-users/user-profile",
+              path: "/dashboard/settings/manage-users/user-profile",
+              create: false,
+              read: true,
+              update: false,
+              delete: false,
+            },
+            {
+              id: "settings/manage-users/user-profile/create-user",
+              path: "/dashboard/settings/manage-users/user-profile/create-user",
+              create: false,
+              read: true,
+              update: false,
+              delete: false,
+            }
+          );
+          userRights = JSON.stringify(parsed);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  } else {
+    userRights = JSON.stringify([
+      {
+        id: "settings/manage-users",
+        path: "/dashboard/settings/manage-users/user-profile",
+        create: false,
+        read: true,
+        update: false,
+        delete: false,
+      },
+      {
+        id: "settings/manage-users/user-profile",
+        path: "/dashboard/settings/manage-users/user-profile",
+        create: false,
+        read: true,
+        update: false,
+        delete: false,
+      },
+      {
+        id: "settings/manage-users/user-profile/create-user",
+        path: "/dashboard/settings/manage-users/user-profile/create-user",
+        create: false,
+        read: true,
+        update: false,
+        delete: false,
+      },
+    ]);
+  }
+
+  if (!userAllowedPages.includes("ALL") && !userAllowedPages.includes("settings/manage-users")) {
+    userAllowedPages.push("settings/manage-users");
+  }
+
   const userData = {
     firstName: data.firstName.trim(),
     middleName: data.middleName ? data.middleName.trim() : null,
@@ -377,8 +456,8 @@ export const createUserService = async ({ requestingUser, data }) => {
     companies: Array.isArray(data.companies) ? data.companies : [],
     avatar: data.avatar || null,
     role: data.role || "USER",
-    allowedPages: Array.isArray(data.allowedPages) ? data.allowedPages : [],
-    rights: data.rights || null,
+    allowedPages: userAllowedPages,
+    rights: userRights,
     createdById: requestingUser.actualId || requestingUser.id,
     isActive: data.isActive !== undefined ? Boolean(data.isActive) : true,
     isVerified: true,
@@ -391,7 +470,7 @@ export const createUserService = async ({ requestingUser, data }) => {
   if (requestingUser.role === "SUPERADMIN") {
     superAdminId = actorId;
     adminId = data.role === "ADMIN" ? null : actorId;
-  } else if (requestingUser.role === "ADMIN") {
+  } else if (requestingUser.role === "ADMIN" || requestingUser.role === "USER") {
     adminId = actorId;
     superAdminId = requestingUser.workspaceId || requestingUser.superAdminId || null;
     if (!superAdminId) {
@@ -418,8 +497,8 @@ export const createUserService = async ({ requestingUser, data }) => {
 };
 
 export const updateUserService = async ({ id, requestingUser, data }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   const user = await findUserById(id);
@@ -433,7 +512,7 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
     requestingUser.superAdminId ||
     requestingUser.userMapping?.superAdminId;
 
-  if (!workspaceSaId && requestingUser.role === "ADMIN") {
+  if (!workspaceSaId && (requestingUser.role === "ADMIN" || requestingUser.role === "USER")) {
     const adminRecord = await prisma.user.findUnique({
       where: { id: editorId },
       select: {
@@ -468,9 +547,9 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
     if (!isUnderHierarchy) {
       throw new Error("Access denied. You can only edit users under your account.");
     }
-  } else if (requestingUser.role === "ADMIN") {
+  } else if (requestingUser.role === "ADMIN" || requestingUser.role === "USER") {
     if (user.role === "SUPERADMIN") {
-      throw new Error("Access denied. Admins cannot edit the Super Admin account.");
+      throw new Error("Access denied. Only SuperAdmin can edit a SuperAdmin account strictly.");
     }
     const isUnderHierarchy =
       user.id === editorId ||
@@ -498,7 +577,7 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
   }
 
   // Downstream grant restriction for ADMIN
-  if (requestingUser.role === "ADMIN" && data.allowedPages !== undefined) {
+  if ((requestingUser.role === "ADMIN" || requestingUser.role === "USER") && data.allowedPages !== undefined) {
     const adminDetails = await findUserById(requestingUser.id);
     const adminAllowed = requestingUser.allowedPages || adminDetails?.allowedPages || [];
     if (adminAllowed.length > 0 && !adminAllowed.includes("ALL")) {
@@ -546,8 +625,8 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
 };
 
 export const updateUserStatusService = async ({ id, requestingUser, isActive }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   const updaterId = requestingUser.actualId || requestingUser.id;
@@ -566,7 +645,7 @@ export const updateUserStatusService = async ({ id, requestingUser, isActive }) 
     requestingUser.superAdminId ||
     requestingUser.userMapping?.superAdminId;
 
-  if (!workspaceSaId && requestingUser.role === "ADMIN") {
+  if (!workspaceSaId && (requestingUser.role === "ADMIN" || requestingUser.role === "USER")) {
     const adminRecord = await prisma.user.findUnique({
       where: { id: updaterId },
       select: {
@@ -601,9 +680,9 @@ export const updateUserStatusService = async ({ id, requestingUser, isActive }) 
     if (!isUnderHierarchy) {
       throw new Error("Access denied. You can only update users under your account.");
     }
-  } else if (requestingUser.role === "ADMIN") {
+  } else if (requestingUser.role === "ADMIN" || requestingUser.role === "USER") {
     if (user.role === "SUPERADMIN") {
-      throw new Error("Access denied. Admins cannot deactivate the Super Admin account.");
+      throw new Error("Access denied. Only SuperAdmin can change the status of a SuperAdmin account strictly.");
     }
     const isUnderHierarchy =
       user.id === updaterId ||
@@ -723,8 +802,8 @@ export const saveUserDropdownOptionService = async (userId, data) => {
 };
 
 export const deleteUserService = async ({ requestingUser, id }) => {
-  if (!requestingUser || !["ADMIN", "SUPERADMIN"].includes(requestingUser.role)) {
-    throw new Error("Access denied. Admin rights required.");
+  if (!requestingUser) {
+    throw new Error("Authentication required.");
   }
 
   if (!id) {
@@ -757,14 +836,14 @@ export const deleteUserService = async ({ requestingUser, id }) => {
     throw new Error("User not found.");
   }
 
-  // SuperAdmin accounts can NEVER be deleted by Admin, User, or anyone
-  if (target.role === "SUPERADMIN") {
-    throw new Error("Access denied. SuperAdmin accounts cannot be deleted.");
+  // SuperAdmin accounts can only be deleted by SuperAdmin strictly
+  if (target.role === "SUPERADMIN" && requestingUser.role !== "SUPERADMIN") {
+    throw new Error("Access denied. SuperAdmin accounts can only be deleted by SuperAdmin strictly.");
   }
 
-  // Admins cannot delete other Admins
-  if (requestingUser.role === "ADMIN" && target.role === "ADMIN") {
-    throw new Error("Access denied. Admins cannot delete other Admin accounts.");
+  // Non-superadmins cannot delete Admin accounts
+  if ((requestingUser.role === "ADMIN" || requestingUser.role === "USER") && target.role === "ADMIN") {
+    throw new Error("Access denied. Only SuperAdmin can delete Admin accounts.");
   }
 
   return await deleteUserById(id);

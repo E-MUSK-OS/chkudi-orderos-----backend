@@ -102,7 +102,7 @@ export const findManagedUsers = async ({
     requestingUser.superAdminId ||
     requestingUser.userMapping?.superAdminId;
 
-  if (!workspaceSuperAdminId && requestingUser.role === "ADMIN") {
+  if (!workspaceSuperAdminId && (requestingUser.role === "ADMIN" || requestingUser.role === "USER")) {
     const adminRecord = await prisma.user.findUnique({
       where: { id: actorId },
       select: {
@@ -176,7 +176,7 @@ export const findManagedUsers = async ({
         ],
       },
     ];
-  } else if (requestingUser.role === "ADMIN") {
+  } else if (requestingUser.role === "ADMIN" || requestingUser.role === "USER") {
     const targetSaId = workspaceSuperAdminId;
 
     let siblingAdminIds = [actorId];
