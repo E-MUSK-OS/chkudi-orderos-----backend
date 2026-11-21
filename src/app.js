@@ -9,7 +9,7 @@ import routes from "./routes/index.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import "./crons/sheetDraft.cron.js";
 import "./crons/amazonOrder.cron.js";
-import "./crons/flipcartOrder.cron.js";
+import "./crons/flipkartOrder.cron.js";
 
 const app = express();
 
@@ -59,14 +59,15 @@ app.use(express.urlencoded({ extended: true, limit: "500mb" }));
 
 import path from "path";
 import { getAmazonBatchRootDir } from "./utils/amazonBatchNasPath.js";
-import { getFlipcartBatchRootDir } from "./utils/flipcartBatchNasPath.js";
+import { getFlipkartBatchRootDir } from "./utils/flipkartBatchNasPath.js";
 import { getCompanyMediaRootDir } from "./utils/companyMediaNasPath.js";
 import { getUserProfileImageRootDir } from "./utils/userProfileNasPath.js";
 
 
 // Serve Amazon batches directly from configured NAS storage
 app.use("/uploads/amazon-batches", express.static(getAmazonBatchRootDir()));
-app.use("/uploads/flipcart-batches", express.static(getFlipcartBatchRootDir()));
+app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
+app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
 app.use("/uploads/company-media", express.static(getCompanyMediaRootDir()));
 
 // Serve User profile images directly from configured NAS storage

@@ -1,17 +1,17 @@
 import * as xlsx from "xlsx";
 import {
-  bulkUpsertFlipcartImports,
-  getFlipcartImports,
-  deleteFlipcartImportById,
-  updateFlipcartImportById,
-  deleteAllFlipcartImportsByUser,
-  upsertFlipcartImport,
-} from "../repositories/flipcartImport.repository.js";
+  bulkUpsertFlipkartImports,
+  getFlipkartImports,
+  deleteFlipkartImportById,
+  updateFlipkartImportById,
+  deleteAllFlipkartImportsByUser,
+  upsertFlipkartImport,
+} from "../repositories/flipkartImport.repository.js";
 
 /**
- * Import Flipcart FSN list from Excel file
+ * Import Flipkart FSN list from Excel file
  */
-export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
+export const importFlipkartFromExcelService = async (userId, fileBuffer) => {
   if (!fileBuffer) {
     throw new Error("No file uploaded.");
   }
@@ -28,7 +28,7 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
   // Parse to array of arrays
   const rows = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
   if (rows.length < 2) {
-    throw new Error("No valid Flipcart data found in Excel file.");
+    throw new Error("No valid Flipkart data found in Excel file.");
   }
 
   const headerRow = rows[0];
@@ -46,7 +46,7 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
     headerMap["fsn"] !== undefined ||
     headerMap["fsncode"] !== undefined ||
     headerMap["flipkartfsn"] !== undefined ||
-    headerMap["flipcartfsn"] !== undefined;
+    headerMap["flipkartfsn"] !== undefined;
   const hasSku =
     headerMap["sku"] !== undefined ||
     headerMap["mastersku"] !== undefined ||
@@ -61,7 +61,7 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
 
   if (!hasFsn || !hasSku || isProductSheet || isMyntraSheet || isDedicatedAsinSheet) {
     throw new Error(
-      "Please upload the appropriate sheet format for Flipcart Import! You can download the demo sheet for reference."
+      "Please upload the appropriate sheet format for Flipkart Import! You can download the demo sheet for reference."
     );
   }
 
@@ -83,7 +83,7 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
   for (let rowNum = 1; rowNum < rows.length; rowNum++) {
     const row = rows[rowNum];
 
-    let fsn = getColValue(row, ["fsn", "fsncode", "flipkartfsn", "flipcartfsn"]);
+    let fsn = getColValue(row, ["fsn", "fsncode", "flipkartfsn", "flipkartfsn"]);
     let sku = getColValue(row, ["sku", "mastersku", "productsku", "sellersku", "fullsku"]);
     let rackAddress = getColValue(row, [
       "rackaddress",
@@ -119,10 +119,10 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
   }
 
   if (itemsToCreate.length === 0) {
-    throw new Error("No valid Flipcart data found in Excel file.");
+    throw new Error("No valid Flipkart data found in Excel file.");
   }
 
-  const result = await bulkUpsertFlipcartImports(itemsToCreate, userId);
+  const result = await bulkUpsertFlipkartImports(itemsToCreate, userId);
 
   return {
     count: result.count,
@@ -131,41 +131,41 @@ export const importFlipcartFromExcelService = async (userId, fileBuffer) => {
 };
 
 /**
- * Get Flipcart imports for user
+ * Get Flipkart imports for user
  */
-export const getFlipcartImportsService = async (userId, { search } = {}) => {
-  return getFlipcartImports({ userId, search });
+export const getFlipkartImportsService = async (userId, { search } = {}) => {
+  return getFlipkartImports({ userId, search });
 };
 
 /**
- * Delete Flipcart import by ID
+ * Delete Flipkart import by ID
  */
-export const deleteFlipcartImportService = async (id, userId) => {
-  return deleteFlipcartImportById(id, userId);
+export const deleteFlipkartImportService = async (id, userId) => {
+  return deleteFlipkartImportById(id, userId);
 };
 
 /**
- * Update Flipcart import by ID
+ * Update Flipkart import by ID
  */
-export const updateFlipcartImportService = async (id, userId, data) => {
-  return updateFlipcartImportById(id, userId, data);
+export const updateFlipkartImportService = async (id, userId, data) => {
+  return updateFlipkartImportById(id, userId, data);
 };
 
 /**
- * Clear all Flipcart imports
+ * Clear all Flipkart imports
  */
-export const clearFlipcartImportsService = async (userId) => {
-  return deleteAllFlipcartImportsByUser(userId);
+export const clearFlipkartImportsService = async (userId) => {
+  return deleteAllFlipkartImportsByUser(userId);
 };
 
 /**
- * Create single Flipcart import record
+ * Create single Flipkart import record
  */
-export const createFlipcartImportService = async (userId, data) => {
+export const createFlipkartImportService = async (userId, data) => {
   if (!data.fsn || !data.fsn.trim()) {
     throw new Error("FSN Code is required.");
   }
-  return await upsertFlipcartImport({
+  return await upsertFlipkartImport({
     userId,
     fsn: data.fsn.trim(),
     sku: data.sku ? data.sku.trim() : "",

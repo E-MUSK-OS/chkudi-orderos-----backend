@@ -1,5 +1,6 @@
 import { getIO } from "../socket/socket.js";
-import { syncVmsToFlipcartAwb } from "./crossModuleSync.service.js";
+import { syncVmsToFlipkartAwb } from "./crossModuleSync.service.js";
+import prisma from "../config/prisma.js";
 import {
   createScan,
   getScanById,
@@ -119,7 +120,7 @@ export const uploadRecordingService = async ({
   if (!file) {
     throw new Error("Video file is required.");
   }
-  
+
   if (!operatorId || operatorId === "null" || operatorId === "undefined") {
     throw new Error("Operator ID is required to upload recording.");
   }
@@ -166,7 +167,7 @@ export const uploadRecordingService = async ({
   let thumbnailPath;
   try {
     const date = new Date();
-    
+
     // Fetch user details to get the name instead of the ID
     const user = await getUserById(userId);
     const folderName = user && user.fullName ? user.fullName : userId;
@@ -366,10 +367,139 @@ export const updatePackingScanStatusService = async ({
   userId,
 }) => {
 
-  const scan = await getPackingScanByTrackingId({
-    trackingId,
+  let resolvedTrackingId = trackingId.trim();
+
+  // ── Block Flipkart Order ID format (e.g. OD...) and SKU scans ──────────────
+  const isFlipkartOrderId = /^OD\d+/i.test(resolvedTrackingId);
+  if (isFlipkartOrderId) {
+    return {
+      success: false,
+      message: "Order ID scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
+    };
+  }
+
+  try {
+    // Check if the scanned value matches any FlipkartOrder.orderId
+    const orderIdMatch = await prisma.flipkartOrder.findFirst({
+      where: {
+        userId,
+        orderId: { equals: resolvedTrackingId, mode: "insensitive" },
+      },
+      select: { id: true, orderId: true },
+    });
+    if (orderIdMatch) {
+      return {
+        success: false,
+        message: "Order ID scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
+      };
+    }
+
+    // Check if the scanned value is a Flipkart SKU (and NOT an AWB or FSN)
+    const skuMatch = await prisma.flipkartOrder.findFirst({
+      where: {
+        userId,
+        sku: { equals: resolvedTrackingId, mode: "insensitive" },
+        NOT: [
+          { awb: { equals: resolvedTrackingId, mode: "insensitive" } },
+          { fsn: { equals: resolvedTrackingId, mode: "insensitive" } },
+        ],
+      },
+      select: { id: true, sku: true },
+    });
+
+    if (skuMatch) {
+      // Check if this code happens to be an FSN / ASIN
+      const isAsinOrFsn = await prisma.asinImport.findFirst({
+        where: {
+          userId,
+          asin: { equals: resolvedTrackingId, mode: "insensitive" },
+        },
+        select: { id: true },
+      });
+
+      if (!isAsinOrFsn) {
+        return {
+          success: false,
+          message: "SKU scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("⚠️ [VMS] Flipkart ID check warning:", err.message);
+  }
+
+  // ── FSN → AWB resolution ──────────────────────────────────────────────────
+  // If the scanned code is NOT found as a VMS trackingId, try it as a Flipkart FSN.
+  // If found, resolve to the associated AWB and use that for the scan instead.
+  let directScan = await getPackingScanByTrackingId({
+    trackingId: resolvedTrackingId,
     userId,
   });
+
+  if (!directScan) {
+    // Try to find a FlipkartOrder where fsn matches the scanned code
+    try {
+      const flipkartOrderByFsn = await prisma.flipkartOrder.findFirst({
+        where: {
+          userId,
+          fsn: { equals: resolvedTrackingId, mode: "insensitive" },
+          awb: { not: { in: ["N/A", "-", ""] } },
+        },
+        orderBy: { updatedAt: "desc" },
+        select: { awb: true, fsn: true },
+      });
+
+      if (flipkartOrderByFsn && flipkartOrderByFsn.awb) {
+        const resolvedAwb = flipkartOrderByFsn.awb.trim();
+        if (resolvedAwb && resolvedAwb.toUpperCase() !== "N/A" && resolvedAwb !== "-") {
+          console.log(`🔍 [VMS] FSN "${resolvedTrackingId}" resolved to AWB "${resolvedAwb}" for user:${userId}`);
+          resolvedTrackingId = resolvedAwb;
+          // Re-check VMS with the resolved AWB
+          directScan = await getPackingScanByTrackingId({
+            trackingId: resolvedTrackingId,
+            userId,
+          });
+        }
+      } else {
+        // Also check AsinImport where asin represents FSN
+        const asinImportMatch = await prisma.asinImport.findFirst({
+          where: {
+            userId,
+            asin: { equals: resolvedTrackingId, mode: "insensitive" },
+          },
+          select: { sku: true, asin: true },
+        });
+
+        if (asinImportMatch && asinImportMatch.sku) {
+          const orderBySku = await prisma.flipkartOrder.findFirst({
+            where: {
+              userId,
+              sku: { equals: asinImportMatch.sku, mode: "insensitive" },
+              awb: { not: { in: ["N/A", "-", ""] } },
+            },
+            orderBy: { updatedAt: "desc" },
+            select: { awb: true },
+          });
+
+          if (orderBySku && orderBySku.awb) {
+            const resolvedAwb = orderBySku.awb.trim();
+            if (resolvedAwb && resolvedAwb.toUpperCase() !== "N/A" && resolvedAwb !== "-") {
+              console.log(`🔍 [VMS] FSN(ASIN) "${resolvedTrackingId}" resolved to AWB "${resolvedAwb}" for user:${userId}`);
+              resolvedTrackingId = resolvedAwb;
+              directScan = await getPackingScanByTrackingId({
+                trackingId: resolvedTrackingId,
+                userId,
+              });
+            }
+          }
+        }
+      }
+    } catch (fsnErr) {
+      console.warn("⚠️ [VMS] FSN→AWB resolution failed:", fsnErr.message);
+    }
+  }
+
+  const scan = directScan;
 
   if (!scan) {
     return {
@@ -402,24 +532,24 @@ export const updatePackingScanStatusService = async ({
     const io = getIO();
 
     io.to(`user:${userId}`).emit("tracking:updated", {
-      trackingId,
+      trackingId: resolvedTrackingId,
       userId,
       scanId: updatedScan.id,
       packingScanStatus: updatedScan.packingScanStatus,
       scan: fullUpdatedScan,
     });
 
-    console.log(`📦 Tracking update sent to user:${userId} - ${trackingId}`);
+    console.log(`📦 Tracking update sent to user:${userId} - ${resolvedTrackingId}${resolvedTrackingId !== trackingId.trim() ? ` (resolved from FSN: ${trackingId})` : ""}`);
   } catch (error) {
     console.error("❌ Tracking socket event failed:", error);
   }
 
-  // Cross-Module Sync: If this scan belongs to a Flipkart account/order, update FlipcartOrders to SCANNED
+  // Cross-Module Sync: If this scan belongs to a Flipkart account/order, update FlipkartOrders to SCANNED
   // Other marketplaces (Amazon, Meesho, etc.) remain completely untouched as they are
   try {
-    syncVmsToFlipcartAwb({
+    syncVmsToFlipkartAwb({
       userId,
-      trackingId,
+      trackingId: resolvedTrackingId,
       accountName: scan.account?.accountName,
     });
   } catch (syncErr) {
@@ -428,7 +558,10 @@ export const updatePackingScanStatusService = async ({
 
   return {
     success: true,
-    message: "Tracking scanned successfully.",
+    message: resolvedTrackingId !== trackingId.trim()
+      ? `FSN resolved to AWB "${resolvedTrackingId}" and scanned successfully.`
+      : "Tracking scanned successfully.",
+    resolvedTrackingId,
     data: fullUpdatedScan,
   };
 };

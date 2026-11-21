@@ -578,7 +578,7 @@ export const exportInventoryService = async (userId, warehouseId) => {
       Boolean(inv.productVariant?.fsnCode?.trim()) ||
       Boolean(inv.productVariant?.product?.fsnCode?.trim()) ||
       (inv.productVariant?.product?.marketplace &&
-        ["all", "flipkart", "flipcart"].some((m) =>
+        ["all", "flipkart", "flipkart"].some((m) =>
           inv.productVariant.product.marketplace.toLowerCase().includes(m),
         )),
   );
@@ -659,27 +659,27 @@ export const exportInventoryService = async (userId, warehouseId) => {
       variantSku: inventory.productVariant.variantSku,
       ...(hasAsin
         ? {
-            asin:
-              inventory.productVariant?.asin ||
-              inventory.productVariant?.product?.asin ||
-              "",
-          }
+          asin:
+            inventory.productVariant?.asin ||
+            inventory.productVariant?.product?.asin ||
+            "",
+        }
         : {}),
       ...(hasMyntraSku
         ? {
-            myntraSku:
-              inventory.productVariant?.myntraSku ||
-              inventory.productVariant?.product?.myntraSku ||
-              "",
-          }
+          myntraSku:
+            inventory.productVariant?.myntraSku ||
+            inventory.productVariant?.product?.myntraSku ||
+            "",
+        }
         : {}),
       ...(hasFsnCode
         ? {
-            fsnCode:
-              inventory.productVariant?.fsnCode ||
-              inventory.productVariant?.product?.fsnCode ||
-              "",
-          }
+          fsnCode:
+            inventory.productVariant?.fsnCode ||
+            inventory.productVariant?.product?.fsnCode ||
+            "",
+        }
         : {}),
 
       availableStock: inventory.availableStock,

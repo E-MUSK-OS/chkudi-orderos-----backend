@@ -8,11 +8,11 @@ import {
   deleteBatchController,
   attachBatchFilesController,
   savePrintedOrdersController,
-  getFlipcartOrdersController,
+  getFlipkartOrdersController,
   updatePackingScanStatusByAwbController,
   updatePackingScanStatusByIdController,
-} from "../controllers/flipcartBatch.controller.js";
-import { uploadFlipcartBatchFiles } from "../middleware/flipcartBatch.middleware.js";
+} from "../controllers/flipkartBatch.controller.js";
+import { uploadFlipkartBatchFiles } from "../middleware/flipkartBatch.middleware.js";
 import { requirePermission, requireAnyPermission } from "../middleware/permission.middleware.js";
 
 const router = Router();
@@ -27,7 +27,7 @@ router.use(verifyJWT);
 router.post(
   "/batches",
   requirePermission("order-process/flipkart/order-process", "create"),
-  uploadFlipcartBatchFiles,
+  uploadFlipkartBatchFiles,
   saveBatchController
 );
 
@@ -35,7 +35,7 @@ router.post(
 router.post(
   "/batches/:id/files",
   requirePermission("order-process/flipkart/order-process", "create"),
-  uploadFlipcartBatchFiles,
+  uploadFlipkartBatchFiles,
   attachBatchFilesController
 );
 
@@ -85,7 +85,7 @@ router.get(
     ["order-process/flipkart/order-process", "read"],
     ["order-process/flipkart/awb-scan", "read"],
   ]),
-  getFlipcartOrdersController
+  getFlipkartOrdersController
 );
 
 // Update packing scan status by Flipkart AWB tracking barcode

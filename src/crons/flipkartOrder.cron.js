@@ -1,6 +1,6 @@
 import cron from "node-cron";
-import { deleteExpiredBatchesService } from "../services/flipcartBatch.service.js";
-import { deleteExpiredFlipcartOrders } from "../repositories/flipcartOrder.repository.js";
+import { deleteExpiredBatchesService } from "../services/flipkartBatch.service.js";
+import { deleteExpiredFlipkartOrders } from "../repositories/flipkartOrder.repository.js";
 
 /**
  * Cleanup Flipkart orders and processed batches older than 7 days (or expired at 6:00 PM).
@@ -9,10 +9,10 @@ import { deleteExpiredFlipcartOrders } from "../repositories/flipcartOrder.repos
 cron.schedule("0 * * * *", async () => {
   try {
     // 1. Cleanup individual printed scan orders older than 7 days
-    const orderResult = await deleteExpiredFlipcartOrders();
+    const orderResult = await deleteExpiredFlipkartOrders();
     if (orderResult && orderResult.count > 0) {
       console.log(
-        `[FlipcartOrder Cleanup] Deleted ${orderResult.count} expired Flipkart order(s) older than 7 days.`
+        `[FlipkartOrder Cleanup] Deleted ${orderResult.count} expired Flipkart order(s) older than 7 days.`
       );
     }
 
@@ -20,10 +20,10 @@ cron.schedule("0 * * * *", async () => {
     const batchResult = await deleteExpiredBatchesService();
     if (batchResult && batchResult.count > 0) {
       console.log(
-        `[FlipcartBatch Cleanup] Deleted ${batchResult.count} expired Flipkart batch(es) and files.`
+        `[FlipkartBatch Cleanup] Deleted ${batchResult.count} expired Flipkart batch(es) and files.`
       );
     }
   } catch (error) {
-    console.error("[Flipcart Cleanup Error]:", error);
+    console.error("[Flipkart Cleanup Error]:", error);
   }
 });

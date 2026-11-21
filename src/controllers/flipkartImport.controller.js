@@ -1,26 +1,26 @@
 import {
-  importFlipcartFromExcelService,
-  getFlipcartImportsService,
-  deleteFlipcartImportService,
-  updateFlipcartImportService,
-  clearFlipcartImportsService,
-  createFlipcartImportService,
-} from "../services/flipcartImport.service.js";
-import { resolveSkusAcrossTables } from "../repositories/flipcartImport.repository.js";
+  importFlipkartFromExcelService,
+  getFlipkartImportsService,
+  deleteFlipkartImportService,
+  updateFlipkartImportService,
+  clearFlipkartImportsService,
+  createFlipkartImportService,
+} from "../services/flipkartImport.service.js";
+import { resolveSkusAcrossTables } from "../repositories/flipkartImport.repository.js";
 
 /**
- * Import Flipcart FSN list from Excel file
+ * Import Flipkart FSN list from Excel file
  */
-export const importFlipcartFromExcel = async (req, res, next) => {
+export const importFlipkartFromExcel = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const fileBuffer = req.file?.buffer;
 
-    const result = await importFlipcartFromExcelService(userId, fileBuffer);
+    const result = await importFlipkartFromExcelService(userId, fileBuffer);
 
     res.status(201).json({
       success: true,
-      message: `${result.itemsCreated} Flipcart record(s) imported successfully.`,
+      message: `${result.itemsCreated} Flipkart record(s) imported successfully.`,
       data: result,
     });
   } catch (error) {
@@ -29,16 +29,16 @@ export const importFlipcartFromExcel = async (req, res, next) => {
 };
 
 /**
- * Get all Flipcart imports for user
+ * Get all Flipkart imports for user
  */
-export const getFlipcartImports = async (req, res, next) => {
+export const getFlipkartImports = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const actualId = req.user.actualId;
     const userIds = Array.from(new Set([userId, actualId].filter(Boolean)));
     const { search } = req.query;
 
-    const result = await getFlipcartImportsService(userIds, { search });
+    const result = await getFlipkartImportsService(userIds, { search });
 
     res.status(200).json({
       success: true,
@@ -51,15 +51,15 @@ export const getFlipcartImports = async (req, res, next) => {
 };
 
 /**
- * Update single Flipcart import
+ * Update single Flipkart import
  */
-export const updateFlipcartImport = async (req, res, next) => {
+export const updateFlipkartImport = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
     const { fsn, sku, rackAddress } = req.body;
 
-    await updateFlipcartImportService(id, userId, {
+    await updateFlipkartImportService(id, userId, {
       fsn,
       sku,
       rackAddress,
@@ -67,7 +67,7 @@ export const updateFlipcartImport = async (req, res, next) => {
 
     res.status(200).json({
       success: true,
-      message: "Flipcart record updated successfully.",
+      message: "Flipkart record updated successfully.",
     });
   } catch (error) {
     next(error);
@@ -75,18 +75,18 @@ export const updateFlipcartImport = async (req, res, next) => {
 };
 
 /**
- * Delete single Flipcart import
+ * Delete single Flipkart import
  */
-export const deleteFlipcartImport = async (req, res, next) => {
+export const deleteFlipkartImport = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
 
-    await deleteFlipcartImportService(id, userId);
+    await deleteFlipkartImportService(id, userId);
 
     res.status(200).json({
       success: true,
-      message: "Flipcart record deleted successfully.",
+      message: "Flipkart record deleted successfully.",
     });
   } catch (error) {
     next(error);
@@ -94,17 +94,17 @@ export const deleteFlipcartImport = async (req, res, next) => {
 };
 
 /**
- * Clear all Flipcart imports
+ * Clear all Flipkart imports
  */
-export const clearFlipcartImports = async (req, res, next) => {
+export const clearFlipkartImports = async (req, res, next) => {
   try {
     const userId = req.user.id;
 
-    await clearFlipcartImportsService(userId);
+    await clearFlipkartImportsService(userId);
 
     res.status(200).json({
       success: true,
-      message: "All Flipcart records cleared successfully.",
+      message: "All Flipkart records cleared successfully.",
     });
   } catch (error) {
     next(error);
@@ -112,14 +112,14 @@ export const clearFlipcartImports = async (req, res, next) => {
 };
 
 /**
- * Create single Flipcart import
+ * Create single Flipkart import
  */
-export const createFlipcartImport = async (req, res, next) => {
+export const createFlipkartImport = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { fsn, sku, rackAddress } = req.body;
 
-    const result = await createFlipcartImportService(userId, {
+    const result = await createFlipkartImportService(userId, {
       fsn,
       sku,
       rackAddress,
@@ -127,7 +127,7 @@ export const createFlipcartImport = async (req, res, next) => {
 
     res.status(201).json({
       success: true,
-      message: "Flipcart record saved successfully.",
+      message: "Flipkart record saved successfully.",
       data: result,
     });
   } catch (error) {
@@ -137,7 +137,7 @@ export const createFlipcartImport = async (req, res, next) => {
 
 /**
  * Fast resolution of batch SKUs
- * POST /api/flipcart-imports/resolve-skus
+ * POST /api/flipkart-imports/resolve-skus
  */
 export const resolveSkusController = async (req, res, next) => {
   try {

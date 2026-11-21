@@ -377,7 +377,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       if (clean.includes("variantsku") || clean.includes("variant") || clean === "sku") score += 3;
       if (clean.includes("asin")) score += 2;
       if (clean.includes("myntra")) score += 2;
-      if (clean.includes("fsn") || clean.includes("flipkart") || clean.includes("flipcart")) score += 2;
+      if (clean.includes("fsn") || clean.includes("flipkart") || clean.includes("flipkart")) score += 2;
       if (clean.includes("rack")) score += 1;
       if (clean.includes("color") || clean.includes("colour")) score += 1;
       if (clean.includes("size")) score += 1;
@@ -575,7 +575,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     }
 
     // FSN Code column match
-    if (clean === "fsncode" || clean === "fsn" || clean === "flipkart" || clean === "flipcart") {
+    if (clean === "fsncode" || clean === "fsn" || clean === "flipkart" || clean === "flipkart") {
       colIndexFsnCode = idx;
     }
 
@@ -590,7 +590,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     }
   });
 
-    // Track standard indices so standard columns don't pollute dynamic attributes
+  // Track standard indices so standard columns don't pollute dynamic attributes
   const standardIndices = new Set([
     colIndexVariantSku,
     colIndexMasterSku,
@@ -870,7 +870,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               (a) =>
                 a.productAttributeId === pAttr.id ||
                 a.productAttribute?.attributeName?.toLowerCase().trim() ===
-                  dynCol.headerName.toLowerCase().trim()
+                dynCol.headerName.toLowerCase().trim()
             );
 
             if (hasAttr) {
@@ -1076,33 +1076,33 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           // Link variant attributes
           if (color && colorAttr) {
             await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: createdVariant.id,
-                  productAttributeId: colorAttr.id,
-                  userId,
-                  attributeValue: color,
-                },
-              });
+              data: {
+                productVariantId: createdVariant.id,
+                productAttributeId: colorAttr.id,
+                userId,
+                attributeValue: color,
+              },
+            });
           }
           if (size && sizeAttr) {
             await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: createdVariant.id,
-                  productAttributeId: sizeAttr.id,
-                  userId,
-                  attributeValue: size,
-                },
-              });
+              data: {
+                productVariantId: createdVariant.id,
+                productAttributeId: sizeAttr.id,
+                userId,
+                attributeValue: size,
+              },
+            });
           }
           if (gender && genderAttr) {
             await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: createdVariant.id,
-                  productAttributeId: genderAttr.id,
-                  userId,
-                  attributeValue: gender,
-                },
-              });
+              data: {
+                productVariantId: createdVariant.id,
+                productAttributeId: genderAttr.id,
+                userId,
+                attributeValue: gender,
+              },
+            });
           }
 
           // Link dynamic attributes

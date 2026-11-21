@@ -2,7 +2,7 @@ import multer from "multer";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { getFlipcartBatchDir } from "../utils/flipcartBatchNasPath.js";
+import { getFlipkartBatchDir } from "../utils/flipkartBatchNasPath.js";
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
@@ -10,7 +10,7 @@ const storage = multer.diskStorage({
       if (!req.batchId) {
         req.batchId = `batch_${Date.now()}_${crypto.randomBytes(4).toString("hex")}`;
       }
-      const uploadDir = getFlipcartBatchDir(req.batchId);
+      const uploadDir = getFlipkartBatchDir(req.batchId);
       cb(null, uploadDir);
     } catch (err) {
       cb(err);
@@ -68,16 +68,16 @@ const uploadMiddleware = multer({
   },
 }).any();
 
-export const uploadFlipcartBatchFiles = (req, res, next) => {
+export const uploadFlipkartBatchFiles = (req, res, next) => {
   uploadMiddleware(req, res, (err) => {
     if (err instanceof multer.MulterError) {
-      console.error("[Multer Error in Flipcart Batch Upload]:", err);
+      console.error("[Multer Error in Flipkart Batch Upload]:", err);
       return res.status(400).json({
         success: false,
         message: `Upload error: ${err.message} (${err.code} on field ${err.field || "unknown"})`,
       });
     } else if (err) {
-      console.error("[General Upload Error in Flipcart Batch]:", err);
+      console.error("[General Upload Error in Flipkart Batch]:", err);
       return res.status(400).json({
         success: false,
         message: err.message || "Failed to process batch files",

@@ -1,7 +1,7 @@
 import prisma from "../config/prisma.js";
 import fs from "fs";
 import path from "path";
-import { getFlipcartBatchDir, getFlipcartBatchRootDir } from "../utils/flipcartBatchNasPath.js";
+import { getFlipkartBatchDir, getFlipkartBatchRootDir } from "../utils/flipkartBatchNasPath.js";
 
 /**
  * Convert any date to India Standard Time (IST, UTC+05:30) representation
@@ -26,7 +26,7 @@ export const calculateSeventhDay6Pm = (createdAt = new Date()) => {
 /**
  * Save a newly processed Flipkart batch
  */
-export const createFlipcartProcessBatch = async ({
+export const createFlipkartProcessBatch = async ({
   userId,
   batchNumber,
   batchDate,
@@ -43,7 +43,7 @@ export const createFlipcartProcessBatch = async ({
     summary?.totalOrders || (Array.isArray(results) ? results.length : 0)
   );
 
-  const created = await prisma.flipcartProcessBatch.create({
+  const created = await prisma.flipkartProcessBatch.create({
     data: {
       userId,
       batchNumber:
@@ -74,10 +74,10 @@ export const createFlipcartProcessBatch = async ({
 /**
  * Get Flipkart batches history for the last 7 days (active until 6:00 PM on 7th day)
  */
-export const getFlipcartProcessBatchesHistory = async (userId, days = 7) => {
+export const getFlipkartProcessBatchesHistory = async (userId, days = 7) => {
   const istNow = getIstDate(new Date());
 
-  const batches = await prisma.flipcartProcessBatch.findMany({
+  const batches = await prisma.flipkartProcessBatch.findMany({
     where: {
       userId,
       expiresAt: { gt: istNow },
@@ -100,9 +100,9 @@ export const getFlipcartProcessBatchesHistory = async (userId, days = 7) => {
     },
   });
 
-  // Dynamically correct summary printed data using FlipcartOrder table truth
+  // Dynamically correct summary printed data using FlipkartOrder table truth
   const batchIds = batches.map((b) => b.id);
-  const printedOrders = await prisma.flipcartOrder.findMany({
+  const printedOrders = await prisma.flipkartOrder.findMany({
     where: { userId, batchId: { in: batchIds } },
     select: { batchId: true, orderId: true, awb: true },
   });
@@ -120,12 +120,12 @@ export const getFlipcartProcessBatchesHistory = async (userId, days = 7) => {
     if (b.expiresAt && b.expiresAt.getUTCFullYear() > 2026) {
       const c = b.createdAt || new Date();
       b.expiresAt = calculateSeventhDay6Pm(c);
-      prisma.flipcartProcessBatch
+      prisma.flipkartProcessBatch
         .update({
           where: { id: b.id },
           data: { expiresAt: b.expiresAt },
         })
-        .catch(() => {});
+        .catch(() => { });
     }
 
     const actualPrints = printsByBatch[b.id] || [];
@@ -151,8 +151,8 @@ export const getFlipcartProcessBatchesHistory = async (userId, days = 7) => {
 /**
  * Get full Flipkart batch data by ID (summary, results, file URLs)
  */
-export const getFlipcartProcessBatchById = async (userId, batchId) => {
-  const batch = await prisma.flipcartProcessBatch.findFirst({
+export const getFlipkartProcessBatchById = async (userId, batchId) => {
+  const batch = await prisma.flipkartProcessBatch.findFirst({
     where: {
       id: batchId,
       userId,
@@ -180,7 +180,7 @@ export const getFlipcartProcessBatchById = async (userId, batchId) => {
       });
     }
 
-    const actualPrints = await prisma.flipcartOrder.findMany({
+    const actualPrints = await prisma.flipkartOrder.findMany({
       where: {
         userId,
         OR: orConditions,
@@ -191,13 +191,13 @@ export const getFlipcartProcessBatchById = async (userId, batchId) => {
     // Auto-link any matching unlinked legacy orders to this batchId
     const unlinkedToLink = actualPrints.filter((o) => !o.batchId).map((o) => o.id);
     if (unlinkedToLink.length > 0) {
-      prisma.flipcartOrder
+      prisma.flipkartOrder
         .updateMany({
           where: { id: { in: unlinkedToLink } },
           data: { batchId: batch.id },
         })
         .catch((err) =>
-          console.warn("Failed to auto-link unlinked flipcart orders to batch:", err)
+          console.warn("Failed to auto-link unlinked flipkart orders to batch:", err)
         );
     }
 
@@ -242,8 +242,8 @@ export const getFlipcartProcessBatchById = async (userId, batchId) => {
 /**
  * Fast lookup of batch file paths for streaming/download (without heavy printed orders calculation)
  */
-export const getFlipcartBatchFilePathsById = async (userId, batchId) => {
-  return await prisma.flipcartProcessBatch.findFirst({
+export const getFlipkartBatchFilePathsById = async (userId, batchId) => {
+  return await prisma.flipkartProcessBatch.findFirst({
     where: {
       id: batchId,
       userId,
@@ -261,7 +261,7 @@ export const getFlipcartBatchFilePathsById = async (userId, batchId) => {
 /**
  * Update file URLs and paths for an existing Flipkart batch
  */
-export const updateFlipcartBatchFiles = async (
+export const updateFlipkartBatchFiles = async (
   userId,
   batchId,
   fileUrls = {},
@@ -283,7 +283,7 @@ export const updateFlipcartBatchFiles = async (
   if (filePaths.originalPdfPath !== undefined)
     updateData.originalPdfPath = filePaths.originalPdfPath;
 
-  const updated = await prisma.flipcartProcessBatch.update({
+  const updated = await prisma.flipkartProcessBatch.update({
     where: { id: batchId },
     data: updateData,
   });
@@ -297,7 +297,7 @@ export const updateFlipcartBatchFiles = async (
 export const updateBatchPrintedOrders = async (userId, batchId) => {
   if (!batchId) return null;
 
-  const batch = await prisma.flipcartProcessBatch.findFirst({
+  const batch = await prisma.flipkartProcessBatch.findFirst({
     where: {
       id: batchId,
       userId,
@@ -308,13 +308,13 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
 
   const batchAwbs = Array.isArray(batch.results)
     ? batch.results
-        .map((r) => String(r.awb || "").trim())
-        .filter((a) => a && a !== "N/A" && a !== "-")
+      .map((r) => String(r.awb || "").trim())
+      .filter((a) => a && a !== "N/A" && a !== "-")
     : [];
   const batchOrderIds = Array.isArray(batch.results)
     ? batch.results
-        .map((r) => String(r.orderId || "").trim())
-        .filter((o) => o && o !== "N/A" && o !== "-")
+      .map((r) => String(r.orderId || "").trim())
+      .filter((o) => o && o !== "N/A" && o !== "-")
     : [];
 
   const orConditions = [{ batchId }];
@@ -330,7 +330,7 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
     });
   }
 
-  const printedOrders = await prisma.flipcartOrder.findMany({
+  const printedOrders = await prisma.flipkartOrder.findMany({
     where: {
       userId,
       OR: orConditions,
@@ -380,7 +380,7 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
     printedIndices: Array.from(printedIndices),
   };
 
-  const updated = await prisma.flipcartProcessBatch.update({
+  const updated = await prisma.flipkartProcessBatch.update({
     where: { id: batch.id },
     data: { summary: updatedSummary },
   });
@@ -391,10 +391,10 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
 /**
  * Delete expired batches (older than 6:00 PM on 7th day) and clean physical files
  */
-export const deleteExpiredFlipcartProcessBatches = async () => {
+export const deleteExpiredFlipkartProcessBatches = async () => {
   const istNow = getIstDate(new Date());
 
-  const expiredBatches = await prisma.flipcartProcessBatch.findMany({
+  const expiredBatches = await prisma.flipkartProcessBatch.findMany({
     where: {
       expiresAt: { lte: istNow },
     },
@@ -410,7 +410,7 @@ export const deleteExpiredFlipcartProcessBatches = async () => {
     return { count: 0 };
   }
 
-  const result = await prisma.flipcartProcessBatch.deleteMany({
+  const result = await prisma.flipkartProcessBatch.deleteMany({
     where: {
       expiresAt: { lte: istNow },
     },
@@ -419,10 +419,10 @@ export const deleteExpiredFlipcartProcessBatches = async () => {
   for (const batch of expiredBatches) {
     const candidateDirs = new Set();
     try {
-      candidateDirs.add(getFlipcartBatchDir(batch.id));
-    } catch (e) {}
+      candidateDirs.add(getFlipkartBatchDir(batch.id));
+    } catch (e) { }
     candidateDirs.add(
-      path.join(process.cwd(), "public", "uploads", "flipcart-batches", batch.id)
+      path.join(process.cwd(), "public", "uploads", "flipkart-batches", batch.id)
     );
     if (batch.shippingLabelsPdfPath) {
       candidateDirs.add(path.dirname(batch.shippingLabelsPdfPath));
@@ -432,11 +432,11 @@ export const deleteExpiredFlipcartProcessBatches = async () => {
       try {
         if (fs.existsSync(dir)) {
           fs.rmSync(dir, { recursive: true, force: true });
-          console.log(`[FlipcartBatch Cleanup] Deleted folder for batch: ${batch.id}`);
+          console.log(`[FlipkartBatch Cleanup] Deleted folder for batch: ${batch.id}`);
         }
       } catch (e) {
         console.warn(
-          `[FlipcartBatch Cleanup] Failed to delete folder for batch ${batch.id}:`,
+          `[FlipkartBatch Cleanup] Failed to delete folder for batch ${batch.id}:`,
           e.message
         );
       }
@@ -449,9 +449,9 @@ export const deleteExpiredFlipcartProcessBatches = async () => {
 /**
  * Delete physical directories older than 24h with no DB record
  */
-export const deleteOrphanedFlipcartBatchFolders = async () => {
+export const deleteOrphanedFlipkartBatchFolders = async () => {
   try {
-    const rootDir = getFlipcartBatchRootDir();
+    const rootDir = getFlipkartBatchRootDir();
     if (!fs.existsSync(rootDir)) return;
 
     const ONE_DAY_MS = 24 * 60 * 60 * 1000;
@@ -466,21 +466,21 @@ export const deleteOrphanedFlipcartBatchFolders = async () => {
       const stat = fs.statSync(fullPath);
 
       if (stat.isDirectory() && now - stat.mtimeMs > ONE_DAY_MS) {
-        const batchRecord = await prisma.flipcartProcessBatch.findUnique({
+        const batchRecord = await prisma.flipkartProcessBatch.findUnique({
           where: { id: dirName },
           select: { id: true },
         });
 
         if (!batchRecord) {
           fs.rmSync(fullPath, { recursive: true, force: true });
-          console.log(`[FlipcartBatch Cleanup] Deleted ORPHANED folder: ${fullPath}`);
+          console.log(`[FlipkartBatch Cleanup] Deleted ORPHANED folder: ${fullPath}`);
           deletedCount++;
         }
       }
     }
     return { count: deletedCount };
   } catch (err) {
-    console.error("[FlipcartBatch Cleanup] Orphaned folder cleanup failed:", err);
+    console.error("[FlipkartBatch Cleanup] Orphaned folder cleanup failed:", err);
     return { count: 0 };
   }
 };
@@ -488,8 +488,8 @@ export const deleteOrphanedFlipcartBatchFolders = async () => {
 /**
  * Delete a specific Flipkart process batch and its associated printed orders by User ID.
  */
-export const deleteFlipcartBatch = async (userId, batchId) => {
-  const batch = await prisma.flipcartProcessBatch.findFirst({
+export const deleteFlipkartBatch = async (userId, batchId) => {
+  const batch = await prisma.flipkartProcessBatch.findFirst({
     where: { id: batchId, userId },
     select: {
       id: true,
@@ -503,7 +503,7 @@ export const deleteFlipcartBatch = async (userId, batchId) => {
     throw new Error("Batch not found or unauthorized");
   }
 
-  const deletedOrdersResult = await prisma.flipcartOrder.deleteMany({
+  const deletedOrdersResult = await prisma.flipkartOrder.deleteMany({
     where: {
       userId,
       batchId: batch.id,
@@ -512,10 +512,10 @@ export const deleteFlipcartBatch = async (userId, batchId) => {
 
   const candidateDirs = new Set();
   try {
-    candidateDirs.add(getFlipcartBatchDir(batch.id));
-  } catch (e) {}
+    candidateDirs.add(getFlipkartBatchDir(batch.id));
+  } catch (e) { }
   candidateDirs.add(
-    path.join(process.cwd(), "public", "uploads", "flipcart-batches", batch.id)
+    path.join(process.cwd(), "public", "uploads", "flipkart-batches", batch.id)
   );
   if (batch.shippingLabelsPdfPath) {
     candidateDirs.add(path.dirname(batch.shippingLabelsPdfPath));
@@ -525,17 +525,17 @@ export const deleteFlipcartBatch = async (userId, batchId) => {
     try {
       if (fs.existsSync(dir)) {
         fs.rmSync(dir, { recursive: true, force: true });
-        console.log(`[FlipcartBatch Cleanup] Deleted folder for batch: ${batch.id}`);
+        console.log(`[FlipkartBatch Cleanup] Deleted folder for batch: ${batch.id}`);
       }
     } catch (e) {
       console.warn(
-        `[FlipcartBatch Cleanup] Failed to delete folder for batch ${batch.id}:`,
+        `[FlipkartBatch Cleanup] Failed to delete folder for batch ${batch.id}:`,
         e.message
       );
     }
   }
 
-  await prisma.flipcartProcessBatch.delete({
+  await prisma.flipkartProcessBatch.delete({
     where: { id: batch.id },
   });
 

@@ -1,19 +1,19 @@
 import path from "path";
 import fs from "fs";
 import {
-  createFlipcartProcessBatch,
-  getFlipcartProcessBatchesHistory,
-  getFlipcartProcessBatchById,
-  getFlipcartBatchFilePathsById,
-  deleteExpiredFlipcartProcessBatches,
-  deleteFlipcartBatch,
-  updateFlipcartBatchFiles,
-  deleteOrphanedFlipcartBatchFolders,
-} from "../repositories/flipcartBatch.repository.js";
+  createFlipkartProcessBatch,
+  getFlipkartProcessBatchesHistory,
+  getFlipkartProcessBatchById,
+  getFlipkartBatchFilePathsById,
+  deleteExpiredFlipkartProcessBatches,
+  deleteFlipkartBatch,
+  updateFlipkartBatchFiles,
+  deleteOrphanedFlipkartBatchFolders,
+} from "../repositories/flipkartBatch.repository.js";
 import {
-  getFlipcartBatchDir,
+  getFlipkartBatchDir,
   resolveBatchFilePath,
-} from "../utils/flipcartBatchNasPath.js";
+} from "../utils/flipkartBatchNasPath.js";
 import { getIO } from "../socket/socket.js";
 
 /**
@@ -42,7 +42,7 @@ export const saveBatchService = async ({
 }) => {
   const currentBatchId =
     batchId || `batch_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  const uploadDir = getFlipcartBatchDir(currentBatchId);
+  const uploadDir = getFlipkartBatchDir(currentBatchId);
 
   const filePaths = {};
   const fileUrls = {};
@@ -65,7 +65,7 @@ export const saveBatchService = async ({
       findFile("shipping_labels") ||
       findFile("shippingLabels");
     if (shipping) {
-      const relPath = `/uploads/flipcart-batches/${currentBatchId}/${shipping.filename}`;
+      const relPath = `/uploads/flipkart-batches/${currentBatchId}/${shipping.filename}`;
       filePaths.shippingLabelsPdfPath = shipping.path;
       fileUrls.shippingLabelsPdfUrl = buildFileUrl(baseUrl, relPath);
     }
@@ -75,7 +75,7 @@ export const saveBatchService = async ({
       findFile("tax_invoices") ||
       findFile("taxInvoices");
     if (tax) {
-      const relPath = `/uploads/flipcart-batches/${currentBatchId}/${tax.filename}`;
+      const relPath = `/uploads/flipkart-batches/${currentBatchId}/${tax.filename}`;
       filePaths.taxInvoicesPdfPath = tax.path;
       fileUrls.taxInvoicesPdfUrl = buildFileUrl(baseUrl, relPath);
     }
@@ -85,7 +85,7 @@ export const saveBatchService = async ({
       findFile("original_pdf") ||
       findFile("originalPdfFile");
     if (original) {
-      const relPath = `/uploads/flipcart-batches/${currentBatchId}/${original.filename}`;
+      const relPath = `/uploads/flipkart-batches/${currentBatchId}/${original.filename}`;
       filePaths.originalPdfPath = original.path;
       fileUrls.originalPdfUrl = buildFileUrl(baseUrl, relPath);
     }
@@ -105,7 +105,7 @@ export const saveBatchService = async ({
       filePaths.shippingLabelsPdfPath = filePath;
       fileUrls.shippingLabelsPdfUrl = buildFileUrl(
         baseUrl,
-        `/uploads/flipcart-batches/${currentBatchId}/shipping_labels.pdf`
+        `/uploads/flipkart-batches/${currentBatchId}/shipping_labels.pdf`
       );
     }
 
@@ -121,7 +121,7 @@ export const saveBatchService = async ({
       filePaths.taxInvoicesPdfPath = filePath;
       fileUrls.taxInvoicesPdfUrl = buildFileUrl(
         baseUrl,
-        `/uploads/flipcart-batches/${currentBatchId}/tax_invoices.pdf`
+        `/uploads/flipkart-batches/${currentBatchId}/tax_invoices.pdf`
       );
     }
 
@@ -137,13 +137,13 @@ export const saveBatchService = async ({
       filePaths.originalPdfPath = filePath;
       fileUrls.originalPdfUrl = buildFileUrl(
         baseUrl,
-        `/uploads/flipcart-batches/${currentBatchId}/original_pdf.pdf`
+        `/uploads/flipkart-batches/${currentBatchId}/original_pdf.pdf`
       );
     }
   }
 
   // Save to database
-  const batch = await createFlipcartProcessBatch({
+  const batch = await createFlipkartProcessBatch({
     userId,
     batchNumber,
     batchDate,
@@ -160,14 +160,14 @@ export const saveBatchService = async ({
  * Get 7-day history list of active batches
  */
 export const getBatchHistoryService = async (userId, days = 7) => {
-  return await getFlipcartProcessBatchesHistory(userId, days);
+  return await getFlipkartProcessBatchesHistory(userId, days);
 };
 
 /**
  * Get full batch details by ID
  */
 export const getBatchByIdService = async (userId, batchId) => {
-  const batch = await getFlipcartProcessBatchById(userId, batchId);
+  const batch = await getFlipkartProcessBatchById(userId, batchId);
   if (!batch) {
     throw new Error("Flipkart Batch not found or has already expired.");
   }
@@ -178,7 +178,7 @@ export const getBatchByIdService = async (userId, batchId) => {
  * Get file path for streaming a specific batch file
  */
 export const getBatchFilePathService = async (userId, batchId, fileType) => {
-  const batch = await getFlipcartBatchFilePathsById(userId, batchId);
+  const batch = await getFlipkartBatchFilePathsById(userId, batchId);
   if (!batch) {
     throw new Error("Flipkart Batch not found or has already expired.");
   }
@@ -188,13 +188,13 @@ export const getBatchFilePathService = async (userId, batchId, fileType) => {
 
   if (fileType === "shipping-labels" || fileType === "shippingLabels") {
     filePath = batch.shippingLabelsPdfPath;
-    fileName = `Flipcart_Shipping_Labels_${batch.id}.pdf`;
+    fileName = `Flipkart_Shipping_Labels_${batch.id}.pdf`;
   } else if (fileType === "tax-invoices" || fileType === "taxInvoices") {
     filePath = batch.taxInvoicesPdfPath;
-    fileName = `Flipcart_Tax_Invoices_${batch.id}.pdf`;
+    fileName = `Flipkart_Tax_Invoices_${batch.id}.pdf`;
   } else if (fileType === "original") {
     filePath = batch.originalPdfPath;
-    fileName = batch.pdfFileName || `Flipcart_Original_${batch.id}.pdf`;
+    fileName = batch.pdfFileName || `Flipkart_Original_${batch.id}.pdf`;
   }
 
   if (!filePath || !fs.existsSync(filePath)) {
@@ -212,19 +212,19 @@ export const getBatchFilePathService = async (userId, batchId, fileType) => {
  * Delete expired batches (hourly cleanup)
  */
 export const deleteExpiredBatchesService = async () => {
-  const result = await deleteExpiredFlipcartProcessBatches();
-  const orphanedResult = await deleteOrphanedFlipcartBatchFolders();
+  const result = await deleteExpiredFlipkartProcessBatches();
+  const orphanedResult = await deleteOrphanedFlipkartBatchFolders();
   return { ...result, orphanedDeleted: orphanedResult?.count || 0 };
 };
 
 /**
  * Delete a batch and its printed orders
  */
-export const deleteFlipcartBatchService = async (userId, batchId) => {
-  const result = await deleteFlipcartBatch(userId, batchId);
+export const deleteFlipkartBatchService = async (userId, batchId) => {
+  const result = await deleteFlipkartBatch(userId, batchId);
   try {
-    getIO().to(`user:${userId}`).emit("flipcartBatchDeleted", { userId, batchId });
-    console.log(`📡 [Socket] Emitted flipcartBatchDeleted to user:${userId} (Batch: ${batchId})`);
+    getIO().to(`user:${userId}`).emit("flipkartBatchDeleted", { userId, batchId });
+    console.log(`📡 [Socket] Emitted flipkartBatchDeleted to user:${userId} (Batch: ${batchId})`);
   } catch (e) {
     // Socket emit is non-critical
   }
@@ -244,7 +244,7 @@ export const attachBatchFilesService = async ({
     throw new Error("batchId is required to attach files");
   }
 
-  const batch = await getFlipcartProcessBatchById(userId, batchId);
+  const batch = await getFlipkartProcessBatchById(userId, batchId);
   if (!batch) {
     throw new Error("Batch not found or unauthorized");
   }
@@ -269,7 +269,7 @@ export const attachBatchFilesService = async ({
       findFile("shipping_labels") ||
       findFile("shippingLabels");
     if (shipping) {
-      const relPath = `/uploads/flipcart-batches/${batchId}/${shipping.filename}`;
+      const relPath = `/uploads/flipkart-batches/${batchId}/${shipping.filename}`;
       filePaths.shippingLabelsPdfPath = shipping.path;
       fileUrls.shippingLabelsPdfUrl = buildFileUrl(baseUrl, relPath);
     }
@@ -279,7 +279,7 @@ export const attachBatchFilesService = async ({
       findFile("tax_invoices") ||
       findFile("taxInvoices");
     if (tax) {
-      const relPath = `/uploads/flipcart-batches/${batchId}/${tax.filename}`;
+      const relPath = `/uploads/flipkart-batches/${batchId}/${tax.filename}`;
       filePaths.taxInvoicesPdfPath = tax.path;
       fileUrls.taxInvoicesPdfUrl = buildFileUrl(baseUrl, relPath);
     }
@@ -289,13 +289,13 @@ export const attachBatchFilesService = async ({
       findFile("original_pdf") ||
       findFile("originalPdfFile");
     if (original) {
-      const relPath = `/uploads/flipcart-batches/${batchId}/${original.filename}`;
+      const relPath = `/uploads/flipkart-batches/${batchId}/${original.filename}`;
       filePaths.originalPdfPath = original.path;
       fileUrls.originalPdfUrl = buildFileUrl(baseUrl, relPath);
     }
   }
 
-  const updated = await updateFlipcartBatchFiles(
+  const updated = await updateFlipkartBatchFiles(
     userId,
     batchId,
     fileUrls,

@@ -3,21 +3,21 @@ import {
   getBatchHistoryService,
   getBatchByIdService,
   getBatchFilePathService,
-  deleteFlipcartBatchService,
+  deleteFlipkartBatchService,
   attachBatchFilesService,
-} from "../services/flipcartBatch.service.js";
+} from "../services/flipkartBatch.service.js";
 import {
-  savePrintedFlipcartOrders,
-  getFlipcartOrders,
+  savePrintedFlipkartOrders,
+  getFlipkartOrders,
   updatePackingScanStatusByAwb,
   updatePackingScanStatusById,
-} from "../repositories/flipcartOrder.repository.js";
+} from "../repositories/flipkartOrder.repository.js";
 import { getIO } from "../socket/socket.js";
-import { validateAndSyncFlipcartAwbToVms } from "../services/crossModuleSync.service.js";
+import { validateAndSyncFlipkartAwbToVms } from "../services/crossModuleSync.service.js";
 
 /**
  * Save newly processed Flipkart batch
- * POST /api/flipcart-orders/batches
+ * POST /api/flipkart-orders/batches
  */
 export const saveBatchController = async (req, res, next) => {
   try {
@@ -80,7 +80,7 @@ export const saveBatchController = async (req, res, next) => {
 
 /**
  * Get active Flipkart batches for the last 7 days
- * GET /api/flipcart-orders/batches/history
+ * GET /api/flipkart-orders/batches/history
  */
 export const getBatchHistoryController = async (req, res, next) => {
   try {
@@ -101,7 +101,7 @@ export const getBatchHistoryController = async (req, res, next) => {
 
 /**
  * Get full batch details by ID
- * GET /api/flipcart-orders/batches/:id
+ * GET /api/flipkart-orders/batches/:id
  */
 export const getBatchByIdController = async (req, res, next) => {
   try {
@@ -121,7 +121,7 @@ export const getBatchByIdController = async (req, res, next) => {
 
 /**
  * Stream/Download a specific batch PDF file
- * GET /api/flipcart-orders/batches/:id/files/:fileType
+ * GET /api/flipkart-orders/batches/:id/files/:fileType
  */
 export const serveBatchFileController = async (req, res, next) => {
   try {
@@ -144,14 +144,14 @@ export const serveBatchFileController = async (req, res, next) => {
 
 /**
  * Delete a specific batch and its associated printed orders
- * DELETE /api/flipcart-orders/batches/:id
+ * DELETE /api/flipkart-orders/batches/:id
  */
 export const deleteBatchController = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { id } = req.params;
 
-    const result = await deleteFlipcartBatchService(userId, id);
+    const result = await deleteFlipkartBatchService(userId, id);
 
     res.status(200).json({
       success: true,
@@ -165,7 +165,7 @@ export const deleteBatchController = async (req, res, next) => {
 
 /**
  * Attach or update files for an existing batch
- * POST /api/flipcart-orders/batches/:id/files
+ * POST /api/flipkart-orders/batches/:id/files
  */
 export const attachBatchFilesController = async (req, res, next) => {
   try {
@@ -194,8 +194,8 @@ export const attachBatchFilesController = async (req, res, next) => {
 };
 
 /**
- * Bulk upsert / save printed orders into FlipcartOrders table
- * POST /api/flipcart-orders/save-printed
+ * Bulk upsert / save printed orders into FlipkartOrders table
+ * POST /api/flipkart-orders/save-printed
  */
 export const savePrintedOrdersController = async (req, res, next) => {
   try {
@@ -209,7 +209,7 @@ export const savePrintedOrdersController = async (req, res, next) => {
       });
     }
 
-    const result = await savePrintedFlipcartOrders(userId, orders, batchId);
+    const result = await savePrintedFlipkartOrders(userId, orders, batchId);
 
     res.status(200).json({
       success: true,
@@ -223,12 +223,12 @@ export const savePrintedOrdersController = async (req, res, next) => {
 
 /**
  * List orders with search, filter, pagination
- * GET /api/flipcart-orders
+ * GET /api/flipkart-orders
  */
-export const getFlipcartOrdersController = async (req, res, next) => {
+export const getFlipkartOrdersController = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const result = await getFlipcartOrders(userId, req.query);
+    const result = await getFlipkartOrders(userId, req.query);
 
     res.status(200).json({
       success: true,
@@ -245,7 +245,7 @@ export const getFlipcartOrdersController = async (req, res, next) => {
 
 /**
  * Update packing scan status by Flipkart AWB tracking barcode
- * PATCH /api/flipcart-orders/scan/:awb
+ * PATCH /api/flipkart-orders/scan/:awb
  */
 export const updatePackingScanStatusByAwbController = async (req, res, next) => {
   try {
@@ -288,7 +288,7 @@ export const updatePackingScanStatusByAwbController = async (req, res, next) => 
     try {
       getIO()
         .to(`user:${userId}`)
-        .emit("flipcartOrderStatusUpdated", {
+        .emit("flipkartOrderStatusUpdated", {
           userId,
           id: updated.id,
           awb: updated.awb,
@@ -297,10 +297,10 @@ export const updatePackingScanStatusByAwbController = async (req, res, next) => 
           order: updated,
         });
       console.log(
-        `📡 [Socket] Emitted flipcartOrderStatusUpdated to user:${userId} (AWB: ${updated.awb}, status: ${updated.packingScanStatus})`
+        `📡 [Socket] Emitted flipkartOrderStatusUpdated to user:${userId} (AWB: ${updated.awb}, status: ${updated.packingScanStatus})`
       );
     } catch (e) {
-      console.warn("Failed to emit flipcartOrderStatusUpdated socket event:", e);
+      console.warn("Failed to emit flipkartOrderStatusUpdated socket event:", e);
     }
 
     res.status(200).json({
@@ -315,7 +315,7 @@ export const updatePackingScanStatusByAwbController = async (req, res, next) => 
 
 /**
  * Update packing scan status by record ID
- * PATCH /api/flipcart-orders/:id/status
+ * PATCH /api/flipkart-orders/:id/status
  */
 export const updatePackingScanStatusByIdController = async (req, res, next) => {
   try {
@@ -351,7 +351,7 @@ export const updatePackingScanStatusByIdController = async (req, res, next) => {
     try {
       getIO()
         .to(`user:${userId}`)
-        .emit("flipcartOrderStatusUpdated", {
+        .emit("flipkartOrderStatusUpdated", {
           userId,
           id: updated.id,
           awb: updated.awb,
@@ -360,10 +360,10 @@ export const updatePackingScanStatusByIdController = async (req, res, next) => {
           order: updated,
         });
       console.log(
-        `📡 [Socket] Emitted flipcartOrderStatusUpdated to user:${userId} (ID: ${updated.id}, status: ${updated.packingScanStatus})`
+        `📡 [Socket] Emitted flipkartOrderStatusUpdated to user:${userId} (ID: ${updated.id}, status: ${updated.packingScanStatus})`
       );
     } catch (e) {
-      console.warn("Failed to emit flipcartOrderStatusUpdated socket event:", e);
+      console.warn("Failed to emit flipkartOrderStatusUpdated socket event:", e);
     }
 
     res.status(200).json({

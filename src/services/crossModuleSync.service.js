@@ -1,6 +1,6 @@
 import prisma from "../config/prisma.js";
 import { getIO } from "../socket/socket.js";
-import { getIstDate } from "../repositories/flipcartBatch.repository.js";
+import { getIstDate } from "../repositories/flipkartBatch.repository.js";
 
 /**
  * 1. Validate and Sync Flipkart AWB Scan -> VMS Tracking ID Scan
@@ -10,7 +10,7 @@ import { getIstDate } from "../repositories/flipcartBatch.repository.js";
  * "No VMS found for this AWB ID."
  * If VMS recording exists, updates it to SCANNED and emits 'tracking:updated'.
  */
-export const validateAndSyncFlipcartAwbToVms = async ({ userId, awb }) => {
+export const validateAndSyncFlipkartAwbToVms = async ({ userId, awb }) => {
   const cleanAwb = String(awb || "").trim();
   if (!cleanAwb || !userId) {
     return {
@@ -100,7 +100,7 @@ export const validateAndSyncFlipcartAwbToVms = async ({ userId, awb }) => {
 
     return { success: true, vmsRecord: updatedVms };
   } catch (error) {
-    console.error("❌ [CrossSync] validateAndSyncFlipcartAwbToVms error:", error);
+    console.error("❌ [CrossSync] validateAndSyncFlipkartAwbToVms error:", error);
     return {
       success: false,
       message: "Failed to validate VMS recording.",
@@ -115,14 +115,14 @@ export const validateAndSyncFlipcartAwbToVms = async ({ userId, awb }) => {
  * Only executes if the scan belongs to a Flipkart account!
  * Other marketplaces (Amazon, Meesho, etc.) remain completely untouched.
  */
-export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) => {
+export const syncVmsToFlipkartAwb = async ({ userId, trackingId, accountName }) => {
   const cleanTrackingId = String(trackingId || "").trim();
   if (!cleanTrackingId || !userId) return;
 
   try {
     // 1. STRICT RULE: Check if account is explicitly provided and is a non-Flipkart account (e.g. Amazon, Meesho)
     if (accountName) {
-      const isExplicitNonFlipkart = !/flipkart|flipcart/i.test(String(accountName));
+      const isExplicitNonFlipkart = !/flipkart|flipkart/i.test(String(accountName));
       if (isExplicitNonFlipkart) {
         // Amazon, Meesho, and other non-Flipkart accounts remain completely untouched!
         return;
@@ -130,7 +130,7 @@ export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) 
     }
 
     // 2. Check if this tracking ID belongs to a Flipkart order for this user (exact match first)
-    let flipcartOrder = await prisma.flipcartOrder.findFirst({
+    let flipkartOrder = await prisma.flipkartOrder.findFirst({
       where: {
         userId,
         awb: { equals: cleanTrackingId, mode: "insensitive" },
@@ -139,15 +139,15 @@ export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) 
     });
 
     // Fallback: token matching if multi-AWB string in database
-    if (!flipcartOrder && cleanTrackingId.length >= 8) {
-      const candidates = await prisma.flipcartOrder.findMany({
+    if (!flipkartOrder && cleanTrackingId.length >= 8) {
+      const candidates = await prisma.flipkartOrder.findMany({
         where: {
           userId,
           awb: { contains: cleanTrackingId, mode: "insensitive" },
         },
         orderBy: { createdAt: "desc" },
       });
-      flipcartOrder =
+      flipkartOrder =
         candidates.find((c) => {
           const tokens = (c.awb || "")
             .split(/[\r\n]+|\s+\/\s+|\s*,\s*|\s+/)
@@ -157,21 +157,21 @@ export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) 
     }
 
     // If no matching Flipkart order found, do nothing
-    if (!flipcartOrder) {
+    if (!flipkartOrder) {
       return;
     }
 
     // 3. If already SCANNED in Flipkart AWB Scan, no-op
-    if (flipcartOrder.packingScanStatus === "SCANNED") {
+    if (flipkartOrder.packingScanStatus === "SCANNED") {
       return;
     }
 
     // 4. Update all matching Flipkart orders for this AWB to SCANNED
     const istNow = getIstDate(new Date());
-    await prisma.flipcartOrder.updateMany({
+    await prisma.flipkartOrder.updateMany({
       where: {
         userId,
-        awb: { equals: flipcartOrder.awb, mode: "insensitive" },
+        awb: { equals: flipkartOrder.awb, mode: "insensitive" },
       },
       data: {
         packingScanStatus: "SCANNED",
@@ -180,7 +180,7 @@ export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) 
     });
 
     const updated = {
-      ...flipcartOrder,
+      ...flipkartOrder,
       packingScanStatus: "SCANNED",
       updatedAt: istNow,
     };
@@ -188,21 +188,23 @@ export const syncVmsToFlipcartAwb = async ({ userId, trackingId, accountName }) 
     // 5. Emit Flipkart AWB Scan socket event to user room
     try {
       const io = getIO();
-      io.to(`user:${userId}`).emit("flipcartOrderStatusUpdated", {
+      const payload = {
         userId,
         id: updated.id,
         awb: updated.awb,
         orderId: updated.orderId,
         packingScanStatus: "SCANNED",
         order: updated,
-      });
+      };
+      io.to(`user:${userId}`).emit("flipkartOrderStatusUpdated", payload);
+      io.to(`user:${userId}`).emit("flipkartOrderStatusUpdated", payload);
       console.log(
-        `📡 [CrossSync] flipcartOrderStatusUpdated emitted for user:${userId} - AWB:${updated.awb}`
+        `📡 [CrossSync] flipkartOrderStatusUpdated emitted for user:${userId} - AWB:${updated.awb}`
       );
     } catch (socketErr) {
       console.warn("⚠️ [CrossSync] Flipkart socket emission failed:", socketErr.message);
     }
   } catch (err) {
-    console.warn("⚠️ [CrossSync] syncVmsToFlipcartAwb failed silently:", err.message);
+    console.warn("⚠️ [CrossSync] syncVmsToFlipkartAwb failed silently:", err.message);
   }
 };

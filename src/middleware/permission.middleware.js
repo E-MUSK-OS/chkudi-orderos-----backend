@@ -23,8 +23,8 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "order-process/amazon/awb-scan": "order-process/amazon/awb-scan",
   "order-process/flipkart/order-process": "order-process/flipkart/order-process",
   "order-process/flipkart/awb-scan": "order-process/flipkart/awb-scan",
-  "order-process/flipcart/order-process": "order-process/flipkart/order-process",
-  "order-process/flipcart/awb-scan": "order-process/flipkart/awb-scan",
+  "order-process/flipkart/order-process": "order-process/flipkart/order-process",
+  "order-process/flipkart/awb-scan": "order-process/flipkart/awb-scan",
   "products-analytics/amazon": "products-analytics/amazon",
   "transaction/sales/po-based": "transaction/sales/po-based",
   "offline-sales/sales-challan": "offline-sales/sales-challan",
@@ -53,7 +53,7 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   products_profile: "settings/manage-product",
   order_process_amazon: "order-process/amazon/order-process",
   order_process_flipkart: "order-process/flipkart/order-process",
-  order_process_flipcart: "order-process/flipkart/order-process",
+  order_process_flipkart: "order-process/flipkart/order-process",
   order_process_myntra: "order-process/myntra/myntra-picklist",
   warehouse_inventory: "products/inventory",
   sku_mapping: "settings/labels/label-print",
@@ -191,7 +191,7 @@ export const requireAnyPermission = (permissionRules) => {
           passed = true;
         };
         const fakeRes = {
-          status: () => ({ json: () => {} }),
+          status: () => ({ json: () => { } }),
         };
         requirePermission(resourceId, action)(req, fakeRes, fakeNext);
         if (passed) {

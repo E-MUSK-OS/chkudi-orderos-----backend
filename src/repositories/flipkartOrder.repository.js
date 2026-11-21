@@ -3,9 +3,9 @@ import {
   getIstDate,
   calculateSeventhDay6Pm,
   updateBatchPrintedOrders,
-} from "./flipcartBatch.repository.js";
+} from "./flipkartBatch.repository.js";
 import { getIO } from "../socket/socket.js";
-import { validateAndSyncFlipcartAwbToVms } from "../services/crossModuleSync.service.js";
+import { validateAndSyncFlipkartAwbToVms } from "../services/crossModuleSync.service.js";
 
 // In-memory mutex map to serialize concurrent print/save requests per user and AWB/OrderId
 const saveLocks = new Map();
@@ -15,7 +15,7 @@ const saveLocks = new Map();
  * Sets 7 days expiration timestamp (expiresAt: 6:00 PM on the 7th day in IST).
  * Preserves packingScanStatus if already SCANNED unless explicitly reprinted.
  */
-export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
+export const savePrintedFlipkartOrders = async (userId, orders, batchId) => {
   const now = new Date();
   const istNow = getIstDate(now);
   const expiresAt = calculateSeventhDay6Pm(now);
@@ -23,7 +23,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
   let verifiedBatchId = null;
   if (batchId) {
     try {
-      const batchRecord = await prisma.flipcartProcessBatch.findFirst({
+      const batchRecord = await prisma.flipkartProcessBatch.findFirst({
         where: { id: String(batchId), userId },
         select: { id: true },
       });
@@ -59,7 +59,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
       orConditions.push({ orderId: { in: allCleanOrderIds, mode: "insensitive" } });
     }
     try {
-      preloadedOrders = await prisma.flipcartOrder.findMany({
+      preloadedOrders = await prisma.flipkartOrder.findMany({
         where: {
           userId,
           OR: orConditions,
@@ -67,7 +67,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
         orderBy: [{ updatedAt: "desc" }, { createdAt: "desc" }],
       });
     } catch (e) {
-      console.warn("Failed to prefetch existing flipcart orders in batch:", e);
+      console.warn("Failed to prefetch existing flipkart orders in batch:", e);
     }
   }
 
@@ -124,7 +124,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
             orConditions.push({ awb: { contains: cleanAwb, mode: "insensitive" } });
           }
 
-          const candidates = await prisma.flipcartOrder.findMany({
+          const candidates = await prisma.flipkartOrder.findMany({
             where: {
               userId,
               OR: orConditions,
@@ -151,7 +151,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
         });
 
         if (existingOrders.length === 0) {
-          existingOrders = await prisma.flipcartOrder.findMany({
+          existingOrders = await prisma.flipkartOrder.findMany({
             where: {
               userId,
               orderId: { equals: cleanOrderId, mode: "insensitive" },
@@ -169,11 +169,11 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
           if (existingOrders.length > 1) {
             const duplicateIds = existingOrders.slice(1).map((o) => o.id);
             try {
-              await tx.flipcartOrder.deleteMany({
+              await tx.flipkartOrder.deleteMany({
                 where: { id: { in: duplicateIds } },
               });
             } catch (delErr) {
-              console.warn("Failed to delete legacy duplicate flipcartOrder records:", delErr);
+              console.warn("Failed to delete legacy duplicate flipkartOrder records:", delErr);
             }
           }
 
@@ -181,7 +181,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
             ? "PENDING"
             : primaryRecord.packingScanStatus || "PENDING";
 
-          const updated = await tx.flipcartOrder.update({
+          const updated = await tx.flipkartOrder.update({
             where: { id: primaryRecord.id },
             data: {
               orderId: hasValidOrderId ? cleanOrderId : primaryRecord.orderId,
@@ -208,7 +208,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
           }
         } else {
           try {
-            const created = await tx.flipcartOrder.create({
+            const created = await tx.flipkartOrder.create({
               data: {
                 userId,
                 orderId: cleanOrderId || "N/A",
@@ -227,7 +227,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
             results.push(created);
             preloadedOrders.push(created);
           } catch (createErr) {
-            console.warn("Failed to create new FlipcartOrder record:", createErr.message);
+            console.warn("Failed to create new FlipkartOrder record:", createErr.message);
           }
         }
       });
@@ -244,11 +244,11 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
     try {
       await updateBatchPrintedOrders(userId, verifiedBatchId);
     } catch (e) {
-      console.warn("Failed to update flipcart batch summary printed orders:", e.message);
+      console.warn("Failed to update flipkart batch summary printed orders:", e.message);
     }
   }
 
-  // Real-time Socket.IO synchronization: emit flipcartOrderPrinted to user room
+  // Real-time Socket.IO synchronization: emit flipkartOrderPrinted to user room
   if (results.length > 0) {
     try {
       const payload = {
@@ -260,10 +260,10 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
       };
       getIO()
         .to(`user:${userId}`)
-        .emit("flipcartOrderPrinted", payload);
-      console.log(`📡 [Socket] Emitted flipcartOrderPrinted to user:${userId} (${results.length} orders)`);
+        .emit("flipkartOrderPrinted", payload);
+      console.log(`📡 [Socket] Emitted flipkartOrderPrinted to user:${userId} (${results.length} orders)`);
     } catch (e) {
-      console.warn("Failed to emit flipcartOrderPrinted socket event:", e);
+      console.warn("Failed to emit flipkartOrderPrinted socket event:", e);
     }
   }
 
@@ -276,7 +276,7 @@ export const savePrintedFlipcartOrders = async (userId, orders, batchId) => {
 /**
  * Get Flipkart orders with filters, search, and pagination
  */
-export const getFlipcartOrders = async (userId, options = {}) => {
+export const getFlipkartOrders = async (userId, options = {}) => {
   const {
     page = 1,
     limit = 50,
@@ -329,19 +329,19 @@ export const getFlipcartOrders = async (userId, options = {}) => {
       : {}),
     ...(search && search.trim() !== ""
       ? {
-          OR: [
-            { orderId: { contains: search.trim(), mode: "insensitive" } },
-            { awb: { contains: search.trim(), mode: "insensitive" } },
-            { fsn: { contains: search.trim(), mode: "insensitive" } },
-            { sku: { contains: search.trim(), mode: "insensitive" } },
-            { customer: { contains: search.trim(), mode: "insensitive" } },
-          ],
-        }
+        OR: [
+          { orderId: { contains: search.trim(), mode: "insensitive" } },
+          { awb: { contains: search.trim(), mode: "insensitive" } },
+          { fsn: { contains: search.trim(), mode: "insensitive" } },
+          { sku: { contains: search.trim(), mode: "insensitive" } },
+          { customer: { contains: search.trim(), mode: "insensitive" } },
+        ],
+      }
       : {}),
   };
 
   const [orders, total, pendingCount, scannedCount] = await Promise.all([
-    prisma.flipcartOrder.findMany({
+    prisma.flipkartOrder.findMany({
       where,
       orderBy: [
         { packingScanStatus: "asc" }, // "PENDING" appears before "SCANNED"
@@ -351,14 +351,14 @@ export const getFlipcartOrders = async (userId, options = {}) => {
       skip,
       take: limitNum,
     }),
-    prisma.flipcartOrder.count({ where }),
-    prisma.flipcartOrder.count({
+    prisma.flipkartOrder.count({ where }),
+    prisma.flipkartOrder.count({
       where: {
         ...baseWhere,
         packingScanStatus: "PENDING",
       },
     }),
-    prisma.flipcartOrder.count({
+    prisma.flipkartOrder.count({
       where: {
         ...baseWhere,
         packingScanStatus: "SCANNED",
@@ -400,7 +400,7 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
     orConditions.push({ awb: { contains: cleanAwb, mode: "insensitive" } });
   }
 
-  const candidates = await prisma.flipcartOrder.findMany({
+  const candidates = await prisma.flipkartOrder.findMany({
     where: {
       userId,
       OR: orConditions,
@@ -431,11 +431,11 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
     const duplicateIds = matchingOrders.filter((o) => o.id !== order.id).map((o) => o.id);
     if (duplicateIds.length > 0) {
       try {
-        await prisma.flipcartOrder.deleteMany({
+        await prisma.flipkartOrder.deleteMany({
           where: { id: { in: duplicateIds } },
         });
       } catch (delErr) {
-        console.warn("Failed to delete duplicate flipcartOrder records during scan:", delErr);
+        console.warn("Failed to delete duplicate flipkartOrder records during scan:", delErr);
       }
     }
   }
@@ -447,12 +447,12 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
 
   // Validate that a VMS recording exists for this AWB ID!
   // If no VMS recording exists, do NOT mark order as scanned and return explicit error
-  const vmsValidation = await validateAndSyncFlipcartAwbToVms({ userId, awb: cleanAwb });
+  const vmsValidation = await validateAndSyncFlipkartAwbToVms({ userId, awb: cleanAwb });
   if (!vmsValidation.success && vmsValidation.noVms) {
     return { noVms: true, message: "No VMS found for this AWB ID." };
   }
 
-  const updated = await prisma.flipcartOrder.update({
+  const updated = await prisma.flipkartOrder.update({
     where: { id: order.id },
     data: {
       packingScanStatus: status,
@@ -467,7 +467,7 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
  * Update packingScanStatus by ID
  */
 export const updatePackingScanStatusById = async (userId, id, status = "SCANNED") => {
-  const order = await prisma.flipcartOrder.findFirst({
+  const order = await prisma.flipkartOrder.findFirst({
     where: { id, userId },
   });
 
@@ -480,14 +480,14 @@ export const updatePackingScanStatusById = async (userId, id, status = "SCANNED"
 
     const cleanAwb = (order.awb || "").trim();
     if (cleanAwb && cleanAwb.toUpperCase() !== "N/A" && cleanAwb !== "-") {
-      const vmsValidation = await validateAndSyncFlipcartAwbToVms({ userId, awb: cleanAwb });
+      const vmsValidation = await validateAndSyncFlipkartAwbToVms({ userId, awb: cleanAwb });
       if (!vmsValidation.success && vmsValidation.noVms) {
         return { noVms: true, message: "No VMS found for this AWB ID." };
       }
     }
   }
 
-  return prisma.flipcartOrder.update({
+  return prisma.flipkartOrder.update({
     where: { id },
     data: {
       packingScanStatus: status,
@@ -499,9 +499,9 @@ export const updatePackingScanStatusById = async (userId, id, status = "SCANNED"
 /**
  * Delete expired Flipkart orders (older than expiresAt)
  */
-export const deleteExpiredFlipcartOrders = async () => {
+export const deleteExpiredFlipkartOrders = async () => {
   const istNow = getIstDate(new Date());
-  return await prisma.flipcartOrder.deleteMany({
+  return await prisma.flipkartOrder.deleteMany({
     where: {
       expiresAt: { lte: istNow },
     },

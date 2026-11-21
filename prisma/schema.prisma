@@ -85,10 +85,10 @@ model User {
   amazonWebhookEvents       AmazonWebhookEvent[]
   amazonReportJobs          AmazonReportJob[]
   amazonNotificationSubscriptions AmazonNotificationSubscription[]
-  flipcartOrders            FlipcartOrder[]
-  flipcartProcessBatches    FlipcartProcessBatch[]
+  flipkartOrders            FlipkartOrder[]
+  flipkartProcessBatches    FlipkartProcessBatch[]
   myntraImports             MyntraImport[]
-  flipcartImports           FlipcartImport[]
+  flipkartImports           FlipkartImport[]
   companyEntities           Company[]                 @relation("UserCompanyEntities")
   companyBranches           CompanyBranch[]
   employees                 Employee[]
@@ -942,7 +942,7 @@ model MyntraImport {
   @@map("myntra_imports")
 }
 
-model FlipcartImport {
+model FlipkartImport {
   id          String   @id @default(cuid())
   fsn         String
   sku         String
@@ -955,7 +955,7 @@ model FlipcartImport {
   @@index([userId])
   @@index([fsn])
   @@index([sku])
-  @@map("FlipcartImports")
+  @@map("FlipkartImports")
 }
 
 model AmazonOrder {
@@ -1021,7 +1021,7 @@ model AmazonProcessBatch {
   @@map("amazon_process_batches")
 }
 
-model FlipcartOrder {
+model FlipkartOrder {
   id                String                @id @default(cuid())
   orderId           String
   awb               String
@@ -1032,7 +1032,7 @@ model FlipcartOrder {
   packingScanStatus String                @default("PENDING")
   userId            String
   batchId           String?
-  batch             FlipcartProcessBatch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  batch             FlipkartProcessBatch? @relation(fields: [batchId], references: [id], onDelete: Cascade)
   user              User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt         DateTime              @default(now())
   updatedAt         DateTime              @updatedAt
@@ -1045,10 +1045,10 @@ model FlipcartOrder {
   @@index([packingScanStatus])
   @@index([createdAt])
   @@index([expiresAt])
-  @@map("FlipcartOrders")
+  @@map("FlipkartOrders")
 }
 
-model FlipcartProcessBatch {
+model FlipkartProcessBatch {
   id                    String          @id @default(cuid())
   batchNumber           String?
   batchDate             DateTime
@@ -1066,14 +1066,14 @@ model FlipcartProcessBatch {
   createdAt             DateTime        @default(now())
   updatedAt             DateTime        @updatedAt
   expiresAt             DateTime
-  flipcartOrders        FlipcartOrder[]
+  flipkartOrders        FlipkartOrder[]
   user                  User            @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
   @@index([batchDate])
   @@index([createdAt])
   @@index([expiresAt])
-  @@map("Flipcart_HistoryDropDown_ProcessBatch")
+  @@map("Flipkart_HistoryDropDown_ProcessBatch")
 }
 
 model AmazonDailyOrderSummary {
