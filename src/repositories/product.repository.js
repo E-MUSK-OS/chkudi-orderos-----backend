@@ -18,7 +18,11 @@ export const countProductsByUserId = async (userId) => {
 
 function generateCartesianCombinations(attributesWithParts) {
   const activeAttrs = attributesWithParts.filter(
-    (a) => a.productAttributeId && Array.isArray(a.parts) && a.parts.length > 0
+    (a) =>
+      a.productAttributeId &&
+      Array.isArray(a.parts) &&
+      a.parts.length > 0 &&
+      !["gender", "marketplace"].includes((a.attributeName || "").toLowerCase().trim())
   );
 
   if (activeAttrs.length === 0) {
@@ -60,6 +64,11 @@ export const createProduct = async (data) => {
     updateData.marketplace = Array.isArray(productData.marketplace)
       ? productData.marketplace.join(", ")
       : String(productData.marketplace || "All");
+  }
+  if (productData.gender !== undefined) {
+    updateData.gender = Array.isArray(productData.gender)
+      ? productData.gender.join(", ")
+      : String(productData.gender || "");
   }
 
   return await prisma.$transaction(
@@ -117,40 +126,73 @@ export const createProduct = async (data) => {
       const combinations = generateCartesianCombinations(parsedAttrs);
 
       if (combinations.length > 0) {
-        await Promise.all(combinations.map(async (combo) => {
-        const skuParts = combo
-          .filter((va) => (va.attributeName || "").toLowerCase() !== "gender")
-          .map((va) => va.attributeValue)
-          .filter(Boolean);
-        const autoVariantSku =
-          skuParts.length > 0 ? `${product.masterSku}-${skuParts.join("-")}` : product.masterSku;
+        const usedSkus = new Set();
+        const nonComboAttrs = parsedAttrs
+          .filter(
+            (a) =>
+              a.productAttributeId &&
+              Array.isArray(a.parts) &&
+              a.parts.length > 0 &&
+              ["gender", "marketplace"].includes((a.attributeName || "").toLowerCase().trim())
+          )
+          .map((a) => ({
+            productAttributeId: a.productAttributeId,
+            attributeValue: a.parts.join(", "),
+          }));
 
-        const variant = await tx.productVariant.create({
-          data: {
-            productId: product.id,
-            userId: product.userId,
-            variantSku: autoVariantSku,
-            cost: Number(product.productCost) || 0,
-            mrp: Number(product.mrp) || 0,
-            myntraSku: product.myntraSku,
-            fsnCode: product.fsnCode,
-            asin: product.asin,
-            rackAddress: product.rackAddress,
-            isActive: product.isActive,
-          },
-        });
+        for (const combo of combinations) {
+          const skuParts = combo
+            .filter((va) => (va.attributeName || "").toLowerCase() !== "gender")
+            .map((va) => va.attributeValue)
+            .filter(Boolean);
+          const autoVariantSku =
+            skuParts.length > 0 && product.masterSku
+              ? `${product.masterSku}-${skuParts.join("-")}`
+              : skuParts.length > 0
+              ? skuParts.join("-")
+              : product.masterSku;
 
-        await tx.productVariantAttribute.createMany({
-          data: combo.map((va) => ({
-            productVariantId: variant.id,
-            productAttributeId: va.productAttributeId,
-            userId: product.userId,
-            attributeValue: va.attributeValue,
+          let targetSku = autoVariantSku;
+          let counter = 1;
+          while (usedSkus.has(targetSku.toLowerCase().trim())) {
+            targetSku = `${autoVariantSku}-${counter}`;
+            counter++;
+          }
+          usedSkus.add(targetSku.toLowerCase().trim());
 
-          })),
-        });
-      }));
-    } else {
+          const variant = await tx.productVariant.create({
+            data: {
+              productId: product.id,
+              userId: product.userId,
+              variantSku: targetSku,
+              cost: Number(product.productCost) || 0,
+              mrp: Number(product.mrp) || 0,
+              myntraSku: product.myntraSku,
+              fsnCode: product.fsnCode,
+              asin: product.asin,
+              rackAddress: product.rackAddress,
+              isActive: product.isActive,
+            },
+          });
+
+          await tx.productVariantAttribute.createMany({
+            data: [
+              ...combo.map((va) => ({
+                productVariantId: variant.id,
+                productAttributeId: va.productAttributeId,
+                userId: product.userId,
+                attributeValue: va.attributeValue,
+              })),
+              ...nonComboAttrs.map((nca) => ({
+                productVariantId: variant.id,
+                productAttributeId: nca.productAttributeId,
+                userId: product.userId,
+                attributeValue: nca.attributeValue,
+              })),
+            ],
+          });
+        }
+      } else {
       const baseVariant = await tx.productVariant.create({
         data: {
           productId: product.id,
@@ -289,6 +331,11 @@ export const updateProduct = async (id, data) => {
       ? productData.marketplace.join(", ")
       : String(productData.marketplace || "All");
   }
+  if (productData.gender !== undefined) {
+    updateData.gender = Array.isArray(productData.gender)
+      ? productData.gender.join(", ")
+      : String(productData.gender || "");
+  }
 
   return await prisma.$transaction(
     async (tx) => {
@@ -419,7 +466,13 @@ export const updateProduct = async (id, data) => {
     const allVariants = await tx.productVariant.findMany({
       where: { productId: id },
       orderBy: { createdAt: "asc" },
-      include: { attributes: true },
+      include: {
+        attributes: {
+          include: {
+            productAttribute: true,
+          },
+        },
+      },
     });
 
     const parsedAttrValues = attributes.map((attr) => {
@@ -479,6 +532,8 @@ export const updateProduct = async (id, data) => {
         const autoVariantSku =
           skuParts.length > 0 && activeMasterSku
             ? `${activeMasterSku}-${skuParts.join("-")}`
+            : skuParts.length > 0
+            ? skuParts.join("-")
             : activeMasterSku;
 
         // 1. Try matching by exact variantSku
@@ -628,6 +683,8 @@ export const updateProduct = async (id, data) => {
         const autoVariantSku =
           skuParts.length > 0 && activeMasterSku
             ? `${activeMasterSku}-${skuParts.join("-")}`
+            : skuParts.length > 0
+            ? skuParts.join("-")
             : activeMasterSku;
 
         // Determine safe, collision-free targetSku
@@ -715,69 +772,194 @@ export const updateProduct = async (id, data) => {
         await Promise.all(pass2Ops.map((op) => op()));
       }
 
-      // Pass 3: Create missing combination variants in parallel with collision-free SKUs
+      // Pass 3: Create missing combination variants sequentially to avoid SKU collision race condition
       const stillUnusedComboIndices = targetCombinations
         .map((_, idx) => idx)
         .filter((idx) => !usedComboIndices.has(idx));
 
-      if (stillUnusedComboIndices.length > 0) {
-        await Promise.all(
-          stillUnusedComboIndices.map(async (cIdx) => {
-            const combo = targetCombinations[cIdx];
-            const skuParts = combo
-              .filter((va) => (va.attributeName || "").toLowerCase() !== "gender")
-              .map((va) => va.attributeValue)
-              .filter(Boolean);
-            const autoVariantSku =
-              skuParts.length > 0 && activeMasterSku
-                ? `${activeMasterSku}-${skuParts.join("-")}`
-                : activeMasterSku;
+      const nonComboAttrs = parsedAttrValues
+        .filter(
+          (a) =>
+            a.productAttributeId &&
+            Array.isArray(a.parts) &&
+            a.parts.length > 0 &&
+            ["gender", "marketplace"].includes((a.attributeName || "").toLowerCase().trim())
+        )
+        .map((a) => ({
+          productAttributeId: a.productAttributeId,
+          attributeValue: a.parts.join(", "),
+        }));
 
-            let targetSku = autoVariantSku;
-            let counter = 1;
-            while (usedSkusSet.has(targetSku.toLowerCase().trim())) {
-              targetSku = `${autoVariantSku}-${counter}`;
-              counter++;
-            }
-            usedSkusSet.add(targetSku.toLowerCase().trim());
+      for (const cIdx of stillUnusedComboIndices) {
+        const combo = targetCombinations[cIdx];
+        const skuParts = combo
+          .filter((va) => (va.attributeName || "").toLowerCase() !== "gender")
+          .map((va) => va.attributeValue)
+          .filter(Boolean);
+        const autoVariantSku =
+          skuParts.length > 0 && activeMasterSku
+            ? `${activeMasterSku}-${skuParts.join("-")}`
+            : skuParts.length > 0
+            ? skuParts.join("-")
+            : activeMasterSku;
 
-            const newVar = await tx.productVariant.create({
-              data: {
-                productId: id,
+        let targetSku = autoVariantSku;
+        let counter = 1;
+        while (usedSkusSet.has(targetSku.toLowerCase().trim())) {
+          targetSku = `${autoVariantSku}-${counter}`;
+          counter++;
+        }
+        usedSkusSet.add(targetSku.toLowerCase().trim());
+
+        const newVar = await tx.productVariant.create({
+          data: {
+            productId: id,
+            userId: currentUserId,
+            variantSku: targetSku,
+            cost: Number(activeProduct?.productCost) || 0,
+            mrp: Number(activeProduct?.mrp) || 0,
+            myntraSku: activeProduct?.myntraSku,
+            fsnCode: activeProduct?.fsnCode,
+            asin: activeProduct?.asin,
+            rackAddress: activeProduct?.rackAddress,
+            isActive: activeProduct?.isActive ?? true,
+          },
+        });
+
+        await tx.productVariantAttribute.createMany({
+          data: [
+            ...combo
+              .filter((ca) => Boolean(ca.productAttributeId))
+              .map((ca) => ({
+                productVariantId: newVar.id,
+                productAttributeId: ca.productAttributeId,
                 userId: currentUserId,
-                variantSku: targetSku,
-                cost: Number(activeProduct?.productCost) || 0,
-                mrp: Number(activeProduct?.mrp) || 0,
-                myntraSku: activeProduct?.myntraSku,
-                fsnCode: activeProduct?.fsnCode,
-                asin: activeProduct?.asin,
-                rackAddress: activeProduct?.rackAddress,
-                isActive: activeProduct?.isActive ?? true,
-              },
-            });
-
-            await tx.productVariantAttribute.createMany({
-              data: combo
-                .filter((ca) => Boolean(ca.productAttributeId))
-                .map((ca) => ({
-                  productVariantId: newVar.id,
-                  productAttributeId: ca.productAttributeId,
-                  userId: currentUserId,
-                  attributeValue: ca.attributeValue,
-                })),
-            });
-          })
-        );
+                attributeValue: ca.attributeValue,
+              })),
+            ...nonComboAttrs.map((nca) => ({
+              productVariantId: newVar.id,
+              productAttributeId: nca.productAttributeId,
+              userId: currentUserId,
+              attributeValue: nca.attributeValue,
+            })),
+          ],
+        });
       }
 
-      // Pass 4: Clean up excess variants in batch
-      const excessVariantIds = allVariants
-        .filter((v) => !matchedVariantIds.has(v.id))
-        .map((v) => v.id);
+      // Pass 4: Clean up variants of removed sizes/colors, while preserving custom added variants
+      const validSizes = (
+        parsedAttrValues.find((a) =>
+          ["size"].includes((a.attributeName || "").toLowerCase().trim())
+        )?.parts || []
+      ).map((s) => s.toLowerCase().trim());
 
-      if (excessVariantIds.length > 0) {
+      const validColors = (
+        parsedAttrValues.find((a) =>
+          ["colour", "color"].includes((a.attributeName || "").toLowerCase().trim())
+        )?.parts || []
+      ).map((c) => c.toLowerCase().trim());
+
+      const oldProductColors = Array.isArray(activeProduct?.colors)
+        ? activeProduct.colors.map((c) => c.toLowerCase().trim())
+        : [];
+
+      const oldProductSizes = (activeProduct?.sizeList || "")
+        .split(",")
+        .map((s) => s.toLowerCase().trim())
+        .filter(Boolean);
+
+      const removedVariantIds = [];
+
+      for (const variant of allVariants) {
+        if (!matchedVariantIds.has(variant.id)) {
+          const vAttrs = variant.attributes || [];
+          let vSize = "";
+          let vColor = "";
+
+          for (const a of vAttrs) {
+            const paName = (
+              a.productAttribute?.attributeName ||
+              allProductAttributes.find((pa) => pa.id === a.productAttributeId)?.attributeName ||
+              ""
+            ).toLowerCase().trim();
+            const val = (a.attributeValue || "").toLowerCase().trim();
+            if (["size"].includes(paName) && val) {
+              vSize = val;
+            } else if (["colour", "color"].includes(paName) && val) {
+              vColor = val;
+            }
+          }
+
+          if (!vSize || !vColor) {
+            const rawSku = (variant.variantSku || "").trim();
+            const masterPrefix = activeMasterSku.trim();
+            if (rawSku && masterPrefix && rawSku.startsWith(masterPrefix + "-")) {
+              const remainder = rawSku.slice(masterPrefix.length + 1);
+              const parts = remainder.split("-");
+              if (parts.length >= 2) {
+                if (!vColor) vColor = parts[0].toLowerCase().trim();
+                if (!vSize) vSize = parts[parts.length - 1].toLowerCase().trim();
+              } else if (parts.length === 1) {
+                if (!vSize) vSize = parts[0].toLowerCase().trim();
+              }
+            } else {
+              const parts = rawSku.split("-");
+              if (parts.length >= 2) {
+                if (!vSize) vSize = parts[parts.length - 1].toLowerCase().trim();
+                if (!vColor) vColor = parts[parts.length - 2].toLowerCase().trim();
+              }
+            }
+          }
+
+          // A size is removed if it was part of the product's defined sizes, but is no longer in validSizes
+          const isSizeRemoved = Boolean(
+            vSize &&
+            oldProductSizes.length > 0 &&
+            oldProductSizes.includes(vSize) &&
+            !validSizes.includes(vSize)
+          );
+
+          // A color is removed if it was part of the product's defined colors, but is no longer in validColors
+          const isColorRemoved = Boolean(
+            vColor &&
+            oldProductColors.length > 0 &&
+            oldProductColors.includes(vColor) &&
+            !validColors.includes(vColor)
+          );
+
+          if (isSizeRemoved || isColorRemoved) {
+            removedVariantIds.push(variant.id);
+          } else if (isMasterSkuChanged) {
+            // Unmatched custom variant whose size/color was NOT removed: update masterSku prefix if needed
+            if (variant.variantSku.startsWith(oldMasterSku)) {
+              const updatedSku = `${newMasterSku}${variant.variantSku.slice(oldMasterSku.length)}`;
+              const isTaken = allVariants.some(
+                (v) => v.id !== variant.id && v.variantSku.toLowerCase().trim() === updatedSku.toLowerCase().trim()
+              );
+              if (!isTaken && updatedSku !== variant.variantSku) {
+                await tx.productVariant.update({
+                  where: { id: variant.id },
+                  data: { variantSku: updatedSku },
+                });
+                usedSkusSet.delete(variant.variantSku.toLowerCase().trim());
+                usedSkusSet.add(updatedSku.toLowerCase().trim());
+              }
+            }
+          }
+        }
+      }
+
+      if (removedVariantIds.length > 0) {
+        try {
+          await tx.orderItem.updateMany({
+            where: { productVariantId: { in: removedVariantIds } },
+            data: { productVariantId: null },
+          });
+        } catch (e) {
+          // ignore if orderItem relation allows or not
+        }
         await tx.productVariant.deleteMany({
-          where: { id: { in: excessVariantIds } },
+          where: { id: { in: removedVariantIds } },
         });
       }
     }

@@ -19,6 +19,67 @@ import prisma from "../config/prisma.js";
 // import { getDefaultWarehouse } from "../repositories/warehouse.repository.js";
 import { getWarehousesByUserId } from "../repositories/warehouse.repository.js";
 
+const extractVariantAttributes = (variantAttributes, productAttributes, sku, product) => {
+  let color = "";
+  let size = "";
+  let gender = "";
+
+  const attrList = Array.isArray(variantAttributes) ? variantAttributes : [];
+  for (const a of attrList) {
+    const pAttr = (productAttributes || []).find(
+      (pa) =>
+        (a.productAttributeId && pa.id === a.productAttributeId) ||
+        (a.attributeName && pa.attributeName.toLowerCase().trim() === a.attributeName.toLowerCase().trim())
+    );
+    const name = (
+      pAttr?.attributeName ||
+      a.attributeName ||
+      a.productAttribute?.attributeName ||
+      ""
+    ).toLowerCase().trim();
+    const val = (a.attributeValue !== undefined && a.attributeValue !== null ? String(a.attributeValue) : "").trim();
+
+    if (["colour", "color"].includes(name) && val) {
+      color = val;
+    } else if (["size"].includes(name) && val) {
+      size = val;
+    } else if (["gender"].includes(name) && val) {
+      gender = val;
+    }
+  }
+
+  // Fallback: extract color and size from variantSku
+  const rawSku = (sku || "").trim();
+  if (rawSku) {
+    const parts = rawSku.split("-");
+    if (!color && Array.isArray(product?.colors) && product.colors.length > 0) {
+      for (const c of product.colors) {
+        if (parts.map((p) => p.toLowerCase()).includes(c.toLowerCase().trim())) {
+          color = c.trim();
+          break;
+        }
+      }
+    }
+    if (!size && parts.length >= 2) {
+      let lastPart = parts[parts.length - 1].trim();
+      if (/^\d+$/.test(lastPart) && parts.length >= 3) {
+        lastPart = parts[parts.length - 2].trim();
+      }
+      size = lastPart;
+    }
+  }
+
+  if (!gender && product?.gender) {
+    gender = typeof product.gender === "string" ? product.gender.trim() : "";
+  }
+
+  return {
+    color: color.toLowerCase(),
+    size: size.toLowerCase(),
+    gender: gender.toLowerCase(),
+  };
+};
+
 // ======================================================
 // Create Product Variant
 // ======================================================
@@ -38,14 +99,63 @@ export const createProductVariantService = async (userId, data) => {
     throw new Error("Maximum variant limit reached for this product.");
   }
 
-  // Duplicate Variant SKU
+  // Validate duplicate: Color, Size AND Gender cannot all be identical to an existing variant
+  const productAttributes = await prisma.productAttribute.findMany({
+    where: { productId: product.id },
+  });
+
+  const incomingAttrs = extractVariantAttributes(
+    data.attributes,
+    productAttributes,
+    data.variantSku,
+    product
+  );
+
+  const existingVariants = await prisma.productVariant.findMany({
+    where: { productId: product.id },
+    include: {
+      attributes: {
+        include: {
+          productAttribute: true,
+        },
+      },
+    },
+  });
+
+  const duplicateRecord = existingVariants.find((v) => {
+    const vAttrs = extractVariantAttributes(
+      v.attributes,
+      productAttributes,
+      v.variantSku,
+      product
+    );
+    const sameColor = (!incomingAttrs.color && !vAttrs.color) || (incomingAttrs.color === vAttrs.color);
+    const sameSize = (!incomingAttrs.size && !vAttrs.size) || (incomingAttrs.size === vAttrs.size);
+    const sameGender = (!incomingAttrs.gender && !vAttrs.gender) || (incomingAttrs.gender === vAttrs.gender);
+
+    return sameColor && sameSize && sameGender;
+  });
+
+  if (duplicateRecord) {
+    throw new Error("Variant with this Color, Size and Gender already exists.");
+  }
+
+  // Duplicate Variant SKU: if already taken by another variant of this product,
+  // find next available candidate suffix for internal storage uniqueness so creation succeeds
+  let targetVariantSku = data.variantSku ? data.variantSku.trim() : "";
   const existingVariant = await findProductVariantBySku(
     data.productId,
-    data.variantSku,
+    targetVariantSku,
   );
 
   if (existingVariant) {
-    throw new Error("Variant SKU already exists.");
+    let counter = 1;
+    let candidate = `${targetVariantSku}-${counter}`;
+    while (await findProductVariantBySku(data.productId, candidate)) {
+      counter++;
+      candidate = `${targetVariantSku}-${counter}`;
+    }
+    targetVariantSku = candidate;
   }
 
   const effectiveBarcode = data.generateBarcode ? data.generateBarcode.trim() : (product.generateBarcode || "No");
@@ -54,6 +164,7 @@ export const createProductVariantService = async (userId, data) => {
     const created = await createProductVariant(
       {
         ...data,
+        variantSku: targetVariantSku,
         asin: data.asin?.trim() || null,
         myntraSku: data.myntraSku?.trim() || null,
         fsnCode: data.fsnCode?.trim() || null,
@@ -167,12 +278,65 @@ export const updateProductVariantService = async (id, userId, data) => {
     throw new Error("Product not found.");
   }
 
-  // Duplicate Variant SKU
-  if (data.variantSku && data.variantSku !== variant.variantSku) {
-    const existing = await findProductVariantBySku(product.id, data.variantSku);
+  // Validate duplicate: Color, Size AND Gender cannot all be identical to an existing variant
+  if (data.attributes || data.variantSku) {
+    const productAttributes = await prisma.productAttribute.findMany({
+      where: { productId: product.id },
+    });
+
+    const targetAttrs = data.attributes !== undefined ? data.attributes : variant.attributes;
+    const incomingAttrs = extractVariantAttributes(
+      targetAttrs,
+      productAttributes,
+      data.variantSku || variant.variantSku,
+      product
+    );
+
+    const existingVariants = await prisma.productVariant.findMany({
+      where: { productId: product.id, id: { not: id } },
+      include: {
+        attributes: {
+          include: {
+            productAttribute: true,
+          },
+        },
+      },
+    });
+
+    const duplicateRecord = existingVariants.find((v) => {
+      const vAttrs = extractVariantAttributes(
+        v.attributes,
+        productAttributes,
+        v.variantSku,
+        product
+      );
+      const sameColor = (!incomingAttrs.color && !vAttrs.color) || (incomingAttrs.color === vAttrs.color);
+      const sameSize = (!incomingAttrs.size && !vAttrs.size) || (incomingAttrs.size === vAttrs.size);
+      const sameGender = (!incomingAttrs.gender && !vAttrs.gender) || (incomingAttrs.gender === vAttrs.gender);
+
+      return sameColor && sameSize && sameGender;
+    });
+
+    if (duplicateRecord) {
+      throw new Error("Variant with this Color, Size and Gender already exists.");
+    }
+  }
+
+  // Duplicate Variant SKU: if already taken by another variant,
+  // find next candidate suffix for internal storage uniqueness so update succeeds
+  let finalUpdateSku = data.variantSku !== undefined ? data.variantSku.trim() : variant.variantSku;
+  if (data.variantSku && data.variantSku.trim() !== variant.variantSku) {
+    const existing = await findProductVariantBySku(product.id, data.variantSku.trim());
 
     if (existing && existing.id !== id) {
-      throw new Error("Variant SKU already exists.");
+      let counter = 1;
+      let candidate = `${data.variantSku.trim()}-${counter}`;
+      while (await findProductVariantBySku(product.id, candidate)) {
+        if (candidate.toLowerCase() === variant.variantSku.toLowerCase()) break;
+        counter++;
+        candidate = `${data.variantSku.trim()}-${counter}`;
+      }
+      finalUpdateSku = candidate;
     }
   }
 
@@ -182,6 +346,7 @@ export const updateProductVariantService = async (id, userId, data) => {
 
   const updated = await updateProductVariant(id, userId, {
     ...data,
+    ...(data.variantSku !== undefined ? { variantSku: finalUpdateSku } : {}),
     ...(data.asin !== undefined ? { asin: data.asin?.trim() || null } : {}),
     ...(data.myntraSku !== undefined ? { myntraSku: data.myntraSku?.trim() || null } : {}),
     ...(data.fsnCode !== undefined ? { fsnCode: data.fsnCode?.trim() || null } : {}),

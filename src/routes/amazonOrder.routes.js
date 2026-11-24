@@ -4,6 +4,7 @@ import {
   savePrintedOrdersController,
   getAmazonOrdersController,
   getDailySummaryController,
+  getDashboardAnalyticsController,
   updatePackingScanStatusByAwbController,
   updatePackingScanStatusByIdController,
 } from "../controllers/amazonOrder.controller.js";
@@ -53,6 +54,7 @@ router.post("/save-printed", savePrintedOrdersController);
 
 // Get permanent daily summary (total, scanned, pending) by date
 router.get("/summary", getDailySummaryController);
+router.get("/dashboard-analytics", getDashboardAnalyticsController);
 
 // List orders with search, filter, pagination
 router.get("/", getAmazonOrdersController);

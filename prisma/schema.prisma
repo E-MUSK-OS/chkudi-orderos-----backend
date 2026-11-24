@@ -79,6 +79,8 @@ model User {
   amazonAnalyticsHistory    AmazonAnalyticsHistory[]
   amazonAnalyticsSetting    AmazonAnalyticsSetting?
   amazonDailyOrderSummaries AmazonDailyOrderSummary[]
+  flipkartDailyOrderSummaries FlipkartDailyOrderSummary[]
+  orderProcessTotalOrders   OrderProcessTotalOrders[]
   amazonOrders              AmazonOrder[]
   amazonProcessBatches      AmazonProcessBatch[]
   amazonSyncLogs            AmazonSyncLog[]
@@ -1091,6 +1093,42 @@ model AmazonDailyOrderSummary {
   @@index([userId])
   @@index([date])
   @@map("amazon_daily_order_summaries")
+}
+
+model FlipkartDailyOrderSummary {
+  id            String   @id @default(cuid())
+  date          String
+  totalOrders   Int      @default(0)
+  scannedOrders Int      @default(0)
+  pendingOrders Int      @default(0)
+  userId        String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date])
+  @@index([userId])
+  @@index([date])
+  @@map("Flipkart_Dailly_Order_Summary")
+}
+
+model OrderProcessTotalOrders {
+  id            String   @id @default(cuid())
+  date          String
+  marketplace   String
+  totalOrders   Int      @default(0)
+  scannedOrders Int      @default(0)
+  pendingOrders Int      @default(0)
+  userId        String
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, date, marketplace])
+  @@index([userId])
+  @@index([date])
+  @@index([marketplace])
+  @@map("OrderProcess_Total_Orders")
 }
 
 model AmazonAnalytics {

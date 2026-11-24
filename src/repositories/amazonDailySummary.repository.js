@@ -121,6 +121,8 @@ export const getDailySummary = async (userId, dateString) => {
       totalOrders: summary.totalOrders,
       scannedOrders: summary.scannedOrders,
       pendingOrders: summary.pendingOrders,
+      isLive: targetDate === todayStr,
+      isPermanent: targetDate !== todayStr,
     };
   }
 
@@ -129,6 +131,8 @@ export const getDailySummary = async (userId, dateString) => {
     totalOrders: 0,
     scannedOrders: 0,
     pendingOrders: 0,
+    isLive: targetDate === todayStr,
+    isPermanent: targetDate !== todayStr,
   };
 };
 
@@ -153,66 +157,114 @@ export const getAllTimeSummary = async (userId) => {
     totalOrders: agg._sum.totalOrders || 0,
     scannedOrders: agg._sum.scannedOrders || 0,
     pendingOrders: agg._sum.pendingOrders || 0,
+    isLive: false,
+    isPermanent: true,
   };
 };
 
 /**
- * Snapshot all active orders in DB into AmazonDailyOrderSummary.
- * Called before running 7-day retention cleanup cron and for one-time backfill.
+ * Lock End of Day (EOD) summaries for all users for a specified date,
+ * or across ALL active dates if targetDateStr is omitted.
+ * Saves final counts into AmazonDailyOrderSummary permanently.
  */
-export const snapshotAllActiveOrdersToSummaries = async () => {
+export const lockEodSummaries = async (targetDateStr = null) => {
   const distinctUsers = await prisma.amazonOrder.findMany({
     select: { userId: true },
     distinct: ["userId"],
   });
 
-  let totalUpdated = 0;
-
+  const locked = [];
   for (const { userId } of distinctUsers) {
-    const orders = await prisma.amazonOrder.findMany({
-      where: { userId },
-      select: { createdAt: true, packingScanStatus: true },
-    });
+    if (targetDateStr) {
+      const dateRange = getDateRangeForDay(targetDateStr);
+      const [pendingCount, scannedCount] = await Promise.all([
+        prisma.amazonOrder.count({
+          where: {
+            userId,
+            createdAt: dateRange,
+            packingScanStatus: "PENDING",
+          },
+        }),
+        prisma.amazonOrder.count({
+          where: {
+            userId,
+            createdAt: dateRange,
+            packingScanStatus: "SCANNED",
+          },
+        }),
+      ]);
 
-    const dateMap = new Map();
-    for (const ord of orders) {
-      const dateStr = ord.createdAt.toISOString().slice(0, 10);
-      if (!dateMap.has(dateStr)) {
-        dateMap.set(dateStr, { total: 0, scanned: 0, pending: 0 });
+      const totalCount = pendingCount + scannedCount;
+      if (totalCount > 0) {
+        const summary = await prisma.amazonDailyOrderSummary.upsert({
+          where: {
+            userId_date: {
+              userId,
+              date: targetDateStr,
+            },
+          },
+          update: {
+            totalOrders: totalCount,
+            scannedOrders: scannedCount,
+            pendingOrders: pendingCount,
+          },
+          create: {
+            userId,
+            date: targetDateStr,
+            totalOrders: totalCount,
+            scannedOrders: scannedCount,
+            pendingOrders: pendingCount,
+          },
+        });
+        locked.push({ userId, summary });
       }
-      const item = dateMap.get(dateStr);
-      item.total += 1;
-      if (ord.packingScanStatus === "SCANNED") {
-        item.scanned += 1;
-      } else {
-        item.pending += 1;
-      }
-    }
+    } else {
+      // Snapshot and lock ALL active dates for this user before any cleanup
+      const orders = await prisma.amazonOrder.findMany({
+        where: { userId },
+        select: { createdAt: true, packingScanStatus: true },
+      });
 
-    for (const [dateStr, counts] of dateMap.entries()) {
-      await prisma.amazonDailyOrderSummary.upsert({
-        where: {
-          userId_date: {
+      const dateMap = new Map();
+      for (const ord of orders) {
+        const dateStr = getIstDateString(ord.createdAt);
+        if (!dateMap.has(dateStr)) {
+          dateMap.set(dateStr, { total: 0, scanned: 0, pending: 0 });
+        }
+        const item = dateMap.get(dateStr);
+        item.total += 1;
+        if (ord.packingScanStatus === "SCANNED") {
+          item.scanned += 1;
+        } else {
+          item.pending += 1;
+        }
+      }
+
+      for (const [dateStr, counts] of dateMap.entries()) {
+        const summary = await prisma.amazonDailyOrderSummary.upsert({
+          where: {
+            userId_date: {
+              userId,
+              date: dateStr,
+            },
+          },
+          update: {
+            totalOrders: counts.total,
+            scannedOrders: counts.scanned,
+            pendingOrders: counts.pending,
+          },
+          create: {
             userId,
             date: dateStr,
+            totalOrders: counts.total,
+            scannedOrders: counts.scanned,
+            pendingOrders: counts.pending,
           },
-        },
-        update: {
-          totalOrders: counts.total,
-          scannedOrders: counts.scanned,
-          pendingOrders: counts.pending,
-        },
-        create: {
-          userId,
-          date: dateStr,
-          totalOrders: counts.total,
-          scannedOrders: counts.scanned,
-          pendingOrders: counts.pending,
-        },
-      });
-      totalUpdated++;
+        });
+        locked.push({ userId, summary });
+      }
     }
   }
 
-  return { totalUpdated };
+  return { lockedCount: locked.length, date: targetDateStr || "all-active-dates" };
 };

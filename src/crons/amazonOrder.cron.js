@@ -1,6 +1,27 @@
 import cron from "node-cron";
 import { deleteExpiredOrdersService } from "../services/amazonOrder.service.js";
 import { deleteExpiredBatchesService } from "../services/amazonBatch.service.js";
+import { lockEodSummaries } from "../repositories/amazonDailySummary.repository.js";
+import { lockOrderProcessEodSummaries } from "../repositories/orderProcessTotal.repository.js";
+
+/**
+ * End-of-Day (EOD) snapshot: Runs every day at 11:59 PM (23:59) IST.
+ * Locks today's total, scanned, and pending counts permanently into amazon_daily_order_summaries.
+ */
+cron.schedule(
+  "59 23 * * *",
+  async () => {
+    try {
+      console.log("[EOD Cron] Starting End-of-Day snapshot for Amazon orders...");
+      const result = await lockEodSummaries();
+      await lockOrderProcessEodSummaries(result.date);
+      console.log(`[EOD Cron] Successfully locked EOD summary for ${result.lockedCount} user(s) on ${result.date}`);
+    } catch (error) {
+      console.error("[EOD Cron Error]:", error);
+    }
+  },
+  { timezone: "Asia/Kolkata" }
+);
 
 /**
  * Cleanup Amazon orders and processed batches older than 7 days (or expired at 6:00 PM).

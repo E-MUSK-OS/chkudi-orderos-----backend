@@ -12,6 +12,12 @@ import {
   updatePackingScanStatusByAwb,
   updatePackingScanStatusById,
 } from "../repositories/flipkartOrder.repository.js";
+import {
+  syncFlipkartDailySummaryForUserAndDate,
+  getFlipkartDailySummary,
+  getIstDateString,
+} from "../repositories/flipkartDailySummary.repository.js";
+import { syncOrderProcessTotal } from "../repositories/orderProcessTotal.repository.js";
 import { getIO } from "../socket/socket.js";
 import { validateAndSyncFlipkartAwbToVms } from "../services/crossModuleSync.service.js";
 
@@ -211,6 +217,23 @@ export const savePrintedOrdersController = async (req, res, next) => {
 
     const result = await savePrintedFlipkartOrders(userId, orders, batchId);
 
+    try {
+      const todayStr = getIstDateString();
+      await syncFlipkartDailySummaryForUserAndDate(userId, todayStr);
+      await syncOrderProcessTotal(userId, todayStr);
+      const summary = await getFlipkartDailySummary(userId, todayStr);
+      getIO().to(`user:${userId}`).emit("flipkartDailySummaryUpdated", summary);
+      getIO().to(`user:${userId}`).emit("orderProcessSummaryUpdated", { userId, date: todayStr });
+      getIO().to(`user:${userId}`).emit("flipkartOrderPrinted", {
+        userId,
+        batchId,
+        count: result.count,
+        orders: result.orders,
+      });
+    } catch (e) {
+      console.warn("Failed to sync flipkart daily summary on print:", e);
+    }
+
     res.status(200).json({
       success: true,
       message: `Successfully saved/updated ${result.count} printed Flipkart order(s).`,
@@ -303,6 +326,19 @@ export const updatePackingScanStatusByAwbController = async (req, res, next) => 
       console.warn("Failed to emit flipkartOrderStatusUpdated socket event:", e);
     }
 
+    try {
+      const orderDateStr = updated.createdAt
+        ? getIstDateString(updated.createdAt)
+        : getIstDateString();
+      await syncFlipkartDailySummaryForUserAndDate(userId, orderDateStr);
+      await syncOrderProcessTotal(userId, orderDateStr);
+      const summary = await getFlipkartDailySummary(userId, orderDateStr);
+      getIO().to(`user:${userId}`).emit("flipkartDailySummaryUpdated", summary);
+      getIO().to(`user:${userId}`).emit("orderProcessSummaryUpdated", { userId, date: orderDateStr });
+    } catch (e) {
+      console.warn("Failed to sync flipkart daily summary on scan:", e);
+    }
+
     res.status(200).json({
       success: true,
       message: `Order status updated to ${status}.`,
@@ -364,6 +400,19 @@ export const updatePackingScanStatusByIdController = async (req, res, next) => {
       );
     } catch (e) {
       console.warn("Failed to emit flipkartOrderStatusUpdated socket event:", e);
+    }
+
+    try {
+      const orderDateStr = updated.createdAt
+        ? getIstDateString(updated.createdAt)
+        : getIstDateString();
+      await syncFlipkartDailySummaryForUserAndDate(userId, orderDateStr);
+      await syncOrderProcessTotal(userId, orderDateStr);
+      const summary = await getFlipkartDailySummary(userId, orderDateStr);
+      getIO().to(`user:${userId}`).emit("flipkartDailySummaryUpdated", summary);
+      getIO().to(`user:${userId}`).emit("orderProcessSummaryUpdated", { userId, date: orderDateStr });
+    } catch (e) {
+      console.warn("Failed to sync flipkart daily summary on scan by ID:", e);
     }
 
     res.status(200).json({

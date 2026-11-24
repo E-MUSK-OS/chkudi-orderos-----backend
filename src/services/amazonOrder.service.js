@@ -10,9 +10,19 @@ import {
   getDailySummary,
   getAllTimeSummary,
   syncDailySummaryForUserAndDate,
-  snapshotAllActiveOrdersToSummaries,
+  lockEodSummaries,
   getIstDateString,
 } from "../repositories/amazonDailySummary.repository.js";
+import {
+  getFlipkartDailySummary,
+  getFlipkartAllTimeSummary,
+} from "../repositories/flipkartDailySummary.repository.js";
+import {
+  syncOrderProcessTotal,
+  getOrderProcessTotal,
+  getOrderProcessAllTimeTotal,
+  getOrderProcessDashboardAnalytics,
+} from "../repositories/orderProcessTotal.repository.js";
 import { getIO } from "../socket/socket.js";
 
 export const savePrintedOrdersService = async (userId, orders, batchId) => {
@@ -25,6 +35,14 @@ export const savePrintedOrdersService = async (userId, orders, batchId) => {
   try {
     const todayStr = getIstDateString();
     await syncDailySummaryForUserAndDate(userId, todayStr);
+    await syncOrderProcessTotal(userId, todayStr);
+    const todaySummary = await getDailySummary(userId, todayStr);
+    getIO()
+      .to(`user:${userId}`)
+      .emit("amazonDailySummaryUpdated", todaySummary);
+    getIO()
+      .to(`user:${userId}`)
+      .emit("orderProcessSummaryUpdated", { userId, date: todayStr });
   } catch (e) {
     console.warn("Failed to sync daily summary after savePrintedOrders:", e);
   }
@@ -97,9 +115,17 @@ export const updatePackingScanStatusService = async ({
     // Sync daily summary for the order's date
     try {
       const orderDateStr = updated.createdAt
-        ? updated.createdAt.toISOString().slice(0, 10)
+        ? getIstDateString(updated.createdAt)
         : getIstDateString();
       await syncDailySummaryForUserAndDate(userId, orderDateStr);
+      await syncOrderProcessTotal(userId, orderDateStr);
+      const summary = await getDailySummary(userId, orderDateStr);
+      getIO()
+        .to(`user:${userId}`)
+        .emit("amazonDailySummaryUpdated", summary);
+      getIO()
+        .to(`user:${userId}`)
+        .emit("orderProcessSummaryUpdated", { userId, date: orderDateStr });
     } catch (e) {
       console.warn("Failed to sync daily summary after scan status update:", e);
     }
@@ -126,17 +152,21 @@ export const updatePackingScanStatusService = async ({
 
 export const deleteExpiredOrdersService = async () => {
   try {
-    await snapshotAllActiveOrdersToSummaries();
+    await lockEodSummaries();
   } catch (e) {
-    console.error("Failed to snapshot active orders before deletion:", e);
+    console.error("Failed to lock EOD summaries before deletion:", e);
   }
   return deleteExpiredAmazonOrders();
 };
 
-export const getDailySummaryService = async (userId, date) => {
+export const getDailySummaryService = async (userId, date, channel = "all") => {
   if (date) {
-    return getDailySummary(userId, date);
+    return getOrderProcessTotal(userId, date, channel);
   }
-  return getAllTimeSummary(userId);
+  return getOrderProcessAllTimeTotal(userId, channel);
+};
+
+export const getDashboardAnalyticsService = async (userId, date, channel = "all") => {
+  return getOrderProcessDashboardAnalytics(userId, date, channel);
 };
 

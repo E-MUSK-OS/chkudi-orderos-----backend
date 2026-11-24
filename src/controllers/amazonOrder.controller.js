@@ -3,6 +3,7 @@ import {
   getAmazonOrdersService,
   updatePackingScanStatusService,
   getDailySummaryService,
+  getDashboardAnalyticsService,
 } from "../services/amazonOrder.service.js";
 
 /**
@@ -146,13 +147,33 @@ export const updatePackingScanStatusByIdController = async (req, res, next) => {
 export const getDailySummaryController = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { date } = req.query;
+    const { date, channel = "all" } = req.query;
 
-    const summary = await getDailySummaryService(userId, date);
+    const summary = await getDailySummaryService(userId, date, channel);
 
     res.status(200).json({
       success: true,
       data: summary,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Get dashboard analytics: batch-wise progress, hourly velocity, top SKUs
+ * GET /api/v1/amazon-orders/dashboard-analytics?date=YYYY-MM-DD&channel=all
+ */
+export const getDashboardAnalyticsController = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const { date, channel = "all" } = req.query;
+
+    const analytics = await getDashboardAnalyticsService(userId, date, channel);
+
+    res.status(200).json({
+      success: true,
+      data: analytics,
     });
   } catch (error) {
     next(error);
