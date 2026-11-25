@@ -193,20 +193,41 @@ export const createProductVariantService = async (userId, data) => {
     //   throw new Error("Please create a default warehouse first.");
     // }
 
-    await tx.productInventory.createMany({
-      data: warehouses.map((warehouse) => ({
-        productVariantId: created.id,
-        warehouseId: warehouse.id,
-        userId,
+    const hasCustomAllocations =
+      Array.isArray(data.warehouseStocks) && data.warehouseStocks.length > 0;
+    const allocationMap = new Map();
+    if (hasCustomAllocations) {
+      for (const entry of data.warehouseStocks) {
+        if (entry?.warehouseId) {
+          allocationMap.set(entry.warehouseId, {
+            openingStock: Math.max(0, Number(entry.openingStock) || 0),
+            reorderLevel: Math.max(0, Number(entry.reorderLevelStock ?? entry.reorderLevel) || 0),
+          });
+        }
+      }
+    }
 
-        availableStock: Number(product.openingStock) || 0,
-        reservedStock: 0,
-        incomingStock: 0,
-        damagedStock: 0,
+    const targetWarehouses = hasCustomAllocations
+      ? warehouses.filter((w) => allocationMap.has(w.id))
+      : warehouses;
 
-        reorderLevel: Number(product.reorderLevelStock) || 10,
-      })),
-    });
+    if (targetWarehouses.length > 0) {
+      await tx.productInventory.createMany({
+        data: targetWarehouses.map((warehouse) => {
+          const custom = allocationMap.get(warehouse.id);
+          return {
+            productVariantId: created.id,
+            warehouseId: warehouse.id,
+            userId,
+            availableStock: custom ? custom.openingStock : (Number(product.openingStock) || 0),
+            reservedStock: 0,
+            incomingStock: 0,
+            damagedStock: 0,
+            reorderLevel: custom ? custom.reorderLevel : (Number(product.reorderLevelStock) || 10),
+          };
+        }),
+      });
+    }
 
     // await createInventoryService(created.id, userId, tx);
 

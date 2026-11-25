@@ -5,7 +5,7 @@ import {
   upsertClientConfigByWorkspaceId,
 } from "../repositories/clientConfiguration.repository.js";
 
-export const EXCLUDED_FIELDS = new Set(["subcategory", "productsubcategory", "__field_initialized__"]);
+export const EXCLUDED_FIELDS = new Set(["__field_initialized__"]);
 
 const checkSettingMastersEditable = async (userId) => {
   // Setting Masters is accessible for configuration in both modes.
@@ -33,6 +33,7 @@ export const KNOWN_FIELD_LABELS = {
   // Products & Materials Dropdowns (with "+ Other" support)
   color: "Color",
   category: "Product Category",
+  subcategory: "Product Sub Category",
   materialcategory: "Material Category",
   materialsubcategory: "Material Sub-Category",
   manufacturinggroup: "Manufacturing Group",
@@ -174,6 +175,16 @@ export const BUILTIN_OTHER_DROPDOWNS = {
       "Bags, Wallets & Luggage", "Jewellery & Watches", "Beauty & Personal Care",
       "Home & Kitchen", "Sports & Fitness", "Baby & Kids Care", "Toys & Games",
       "Health & Wellness", "Books & Stationery", "Automotive", "Pet Supplies", "Office Products"
+    ],
+  },
+  subcategory: {
+    label: "Product Sub Category",
+    defaults: [
+      "Pant", "Cargo", "Top", "T-Shirt", "Trousers", "Jeans", "Shirt",
+      "Kurti", "Kurta", "Dress", "Tank Top", "Crop Top", "Skirt",
+      "Saree", "Lehenga", "Jacket", "Hoodie", "Sweatshirt", "Blazer",
+      "Shorts", "Leggings", "Palazzo", "Track Pant", "Jogger", "Co-ord Set",
+      "Jumpsuit", "Ethnic Wear", "Nightwear", "Innerwear", "Sneakers", "Sandals"
     ],
   },
   materialcategory: {
@@ -521,6 +532,37 @@ export const getFieldGroupsService = async (userId) => {
   const isSeeded = await isWorkspaceDefaultsSeeded(userId);
   if (!isSeeded) {
     await seedAllSettingMasterDefaultsService(userId).catch(() => {});
+  } else {
+    // Backfill newly introduced built-in fields (like subcategory) once for existing workspaces
+    try {
+      const cfg = await findClientConfigByWorkspaceId(userId).catch(() => null);
+      const cfgData = (cfg?.configurationData && typeof cfg.configurationData === "object") ? cfg.configurationData : {};
+      if (!cfgData.subcategorySeeded) {
+        const existingSubCount = await prisma.dropdownOption.count({
+          where: { userId, field: { in: ["subcategory", "productsubcategory"] } },
+        });
+        if (existingSubCount === 0 && BUILTIN_OTHER_DROPDOWNS.subcategory?.defaults?.length) {
+          await prisma.dropdownOption.createMany({
+            data: BUILTIN_OTHER_DROPDOWNS.subcategory.defaults.map((defVal) => ({
+              userId,
+              field: "subcategory",
+              value: defVal,
+              label: defVal,
+              isActive: true,
+            })),
+            skipDuplicates: true,
+          });
+        }
+        await upsertClientConfigByWorkspaceId(userId, {
+          configurationData: {
+            ...cfgData,
+            subcategorySeeded: true,
+          },
+        }, userId).catch(() => null);
+      }
+    } catch {
+      // ignore backfill errors
+    }
   }
 
   // 3. Query distinct fields from DropdownOption in DB
@@ -717,6 +759,36 @@ export const getFieldOptionsService = async (userId, field) => {
   const validDbOptions = (dbOptions || []).filter(
     (o) => !EXCLUDED_FIELDS.has(normalizeFieldKey(o.field))
   );
+
+  // One-time backfill for Product Sub Category on already-seeded workspaces
+  if (normField === "subcategory" && validDbOptions.length === 0 && defaults.length > 0) {
+    try {
+      const cfg = await findClientConfigByWorkspaceId(userId).catch(() => null);
+      const cfgData = (cfg?.configurationData && typeof cfg.configurationData === "object") ? cfg.configurationData : {};
+      if (!cfgData.subcategorySeeded) {
+        await prisma.dropdownOption.createMany({
+          data: defaults.map((defVal) => ({
+            userId,
+            field: "subcategory",
+            value: defVal,
+            label: defVal,
+            isActive: true,
+          })),
+          skipDuplicates: true,
+        });
+        await upsertClientConfigByWorkspaceId(userId, {
+          configurationData: { ...cfgData, subcategorySeeded: true },
+        }, userId).catch(() => null);
+        const seededRows = await prisma.dropdownOption.findMany({
+          where: { userId, field: "subcategory" },
+          orderBy: { createdAt: "asc" },
+        });
+        validDbOptions.push(...seededRows);
+      }
+    } catch {
+      // ignore backfill errors
+    }
+  }
 
   const isSeeded = await isWorkspaceDefaultsSeeded(userId);
   const merged = [];

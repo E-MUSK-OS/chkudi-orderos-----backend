@@ -398,7 +398,11 @@ export const streamProductImage = async (req, res, next) => {
 
         if (matchedVariant?.imgfileurl && fs.existsSync(matchedVariant.imgfileurl)) {
           filePath = matchedVariant.imgfileurl;
-        } else if (product.imgfileurl && fs.existsSync(product.imgfileurl)) {
+        } else if (
+          (!cleanColor || cleanColor === "default" || cleanColor === "standard") &&
+          product.imgfileurl &&
+          fs.existsSync(product.imgfileurl)
+        ) {
           filePath = product.imgfileurl;
         }
       }

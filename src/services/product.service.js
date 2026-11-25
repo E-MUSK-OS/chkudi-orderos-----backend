@@ -1336,6 +1336,9 @@ export const autoPersistProductOptions = async (userId, data) => {
     if (data.category && typeof data.category === "string" && data.category.trim()) {
       promises.push(upsertDropdownOption(userId, { field: "category", value: data.category.trim() }));
     }
+    if (data.subCategory && typeof data.subCategory === "string" && data.subCategory.trim()) {
+      promises.push(upsertDropdownOption(userId, { field: "subcategory", value: data.subCategory.trim() }));
+    }
     if (data.brand && typeof data.brand === "string" && data.brand.trim()) {
       promises.push(upsertDropdownOption(userId, { field: "brand", value: data.brand.trim() }));
     }
@@ -1476,6 +1479,7 @@ export const getDropdownOptionsService = async (userId) => {
         where: { userId },
         select: {
           category: true,
+          subCategory: true,
           brand: true,
           unit: true,
           gender: true,
@@ -1568,6 +1572,7 @@ export const getDropdownOptionsService = async (userId) => {
     parties: parties.map((p) => p.partyName).filter((p) => Boolean(p) && isNotDisabled("referenceparty", p)),
     distinctFromProducts: {
       categories: [...new Set(existingProducts.map((p) => p.category).filter((c) => Boolean(c) && isNotDisabled("category", c)))],
+      subCategories: [...new Set(existingProducts.map((p) => p.subCategory).filter((sc) => Boolean(sc) && isNotDisabled("subcategory", sc)))],
       brands: [...new Set(existingProducts.map((p) => p.brand).filter((b) => Boolean(b) && isNotDisabled("brand", b)))],
       units: [...new Set(existingProducts.map((p) => p.unit).filter((u) => Boolean(u) && isNotDisabled("unit", u)))],
       genders: [

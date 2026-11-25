@@ -17,7 +17,7 @@ const allowedOrigins = [
   "http://localhost:3000",
   "http://127.0.0.1:3000",
   "https://netuorderos.io",
-  "https://api.netuorderos.io",
+  "https://www.netuorderos.io",
   "https://chkudi-orderos-frontend.vercel.app",
 ];
 

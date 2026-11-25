@@ -64,7 +64,8 @@ export const findProductVariantBySku = async (productId, variantSku) => {
 // };
 
 export const createProductVariant = async (data, tx = prisma) => {
-  const { attributes = [], ...variantData } = data;
+  const { attributes = [], warehouseStocks, ...variantData } = data;
+  void warehouseStocks;
 
   let targetUserId = variantData.userId;
   if (!targetUserId && variantData.productId) {
