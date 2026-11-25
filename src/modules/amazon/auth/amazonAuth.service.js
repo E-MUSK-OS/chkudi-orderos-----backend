@@ -55,7 +55,7 @@ export async function handleAmazonOAuthCallback({ code, state, sellingPartnerId 
 
   const clientId = process.env.AMAZON_LWA_CLIENT_ID;
   const clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET;
-  const redirectUri = process.env.AMAZON_OAUTH_REDIRECT_URI || `${process.env.BACKEND_URL || "https://api.chakudee.com"}/api/v1/amazon/auth/callback`;
+  const redirectUri = process.env.AMAZON_OAUTH_REDIRECT_URI || `${process.env.BACKEND_URL || "https://api.netuorderos.io"}/api/v1/amazon/auth/callback`;
 
   if (!clientId || !clientSecret) {
     throw new Error("AMAZON_LWA_CLIENT_ID or AMAZON_LWA_CLIENT_SECRET is not configured on the server.");

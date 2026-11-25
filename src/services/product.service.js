@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { getProductImageDir, sanitizeFileName } from '../utils/productImagePath.js';
+import { getProductImageDir, sanitizeFileName, findProductImageFile, findAllProductImagesForSku } from '../utils/productImagePath.js';
 import {
   countProductsByUserId,
   createProduct,
@@ -71,33 +71,35 @@ export const createProductService = async (userId, data) => {
 
   validateAttributes(data.attributes);
 
+  const { warehouseStocks, ...productPayload } = data;
+
   const product = await createProduct({
-    ...data,
-    asin: data.asin?.trim() || null,
-    myntraSku: data.myntraSku?.trim() || null,
-    fsnCode: data.fsnCode?.trim() || null,
-    generateBarcode: data.generateBarcode ? data.generateBarcode.trim() : "No",
-    isActive: data.isActive ?? true,
+    ...productPayload,
+    asin: productPayload.asin?.trim() || null,
+    myntraSku: productPayload.myntraSku?.trim() || null,
+    fsnCode: productPayload.fsnCode?.trim() || null,
+    generateBarcode: productPayload.generateBarcode ? productPayload.generateBarcode.trim() : "No",
+    isActive: productPayload.isActive ?? true,
     userId,
   });
 
   // Automatically sync to AsinImport table when ASIN is provided
-  if (data.asin && data.asin.trim()) {
+  if (productPayload.asin && productPayload.asin.trim()) {
     try {
       await upsertAsinImport({
         userId,
-        asin: data.asin.trim(),
-        sku: data.masterSku ? data.masterSku.trim() : "",
-        rackAddress: data.rackAddress ? data.rackAddress.trim() : null,
-        generateBarcode: data.generateBarcode ? data.generateBarcode.trim() : "No",
+        asin: productPayload.asin.trim(),
+        sku: productPayload.masterSku ? productPayload.masterSku.trim() : "",
+        rackAddress: productPayload.rackAddress ? productPayload.rackAddress.trim() : null,
+        generateBarcode: productPayload.generateBarcode ? productPayload.generateBarcode.trim() : "No",
       });
     } catch (asinErr) {
       console.error("Failed to sync ASIN to AsinImport:", asinErr);
     }
   }
 
-  await autoPersistProductOptions(userId, data);
-  await syncProductInventoryService(product.id, userId);
+  await autoPersistProductOptions(userId, productPayload);
+  await syncProductInventoryService(product.id, userId, undefined, warehouseStocks);
   return product;
 };
 
@@ -136,25 +138,36 @@ export const updateProductService = async (id, userId, data) => {
     throw new Error("Product not found.");
   }
 
+  const { expectedUpdatedAt, warehouseStocks, ...updateFields } = data;
+  if (expectedUpdatedAt && product.updatedAt) {
+    const expectedMs = new Date(expectedUpdatedAt).getTime();
+    const actualMs = new Date(product.updatedAt).getTime();
+    if (!Number.isNaN(expectedMs) && expectedMs !== actualMs) {
+      const conflictErr = new Error("Conflict: Product was modified by another session. Please reload and try again.");
+      conflictErr.statusCode = 409;
+      throw conflictErr;
+    }
+  }
+
   // Duplicate ASIN
-  if (data.asin && data.asin.trim() && data.asin.trim() !== product.asin) {
-    const existing = await findProductByAsin(data.asin.trim(), userId);
+  if (updateFields.asin && updateFields.asin.trim() && updateFields.asin.trim() !== product.asin) {
+    const existing = await findProductByAsin(updateFields.asin.trim(), userId);
 
     if (existing) {
       throw new Error("ASIN already exists.");
     }
   }
 
-  if (data.attributes) {
-    validateAttributes(data.attributes);
+  if (updateFields.attributes) {
+    validateAttributes(updateFields.attributes);
   }
 
   await updateProduct(id, {
-    ...data,
-    ...(data.asin !== undefined ? { asin: data.asin?.trim() || null } : {}),
-    ...(data.myntraSku !== undefined ? { myntraSku: data.myntraSku?.trim() || null } : {}),
-    ...(data.fsnCode !== undefined ? { fsnCode: data.fsnCode?.trim() || null } : {}),
-    ...(data.generateBarcode !== undefined ? { generateBarcode: data.generateBarcode?.trim() || "No" } : {}),
+    ...updateFields,
+    ...(updateFields.asin !== undefined ? { asin: updateFields.asin?.trim() || null } : {}),
+    ...(updateFields.myntraSku !== undefined ? { myntraSku: updateFields.myntraSku?.trim() || null } : {}),
+    ...(updateFields.fsnCode !== undefined ? { fsnCode: updateFields.fsnCode?.trim() || null } : {}),
+    ...(updateFields.generateBarcode !== undefined ? { generateBarcode: updateFields.generateBarcode?.trim() || "No" } : {}),
   });
 
   const updatedProduct = await getProductById(id, userId);
@@ -216,8 +229,8 @@ export const updateProductService = async (id, userId, data) => {
     }
   }
 
-  await autoPersistProductOptions(userId, data);
-  await syncProductInventoryService(product.id, userId);
+  await autoPersistProductOptions(userId, updateFields);
+  await syncProductInventoryService(product.id, userId, undefined, warehouseStocks);
   return updatedProduct;
 };
 
@@ -1593,32 +1606,75 @@ export const saveDropdownOptionService = async (userId, data) => {
 
 
 // ======================================================
-// Save Product Image to NAS
-// Path: /mnt/qnap-vms/product-image/<userName>/<masterSku>/<color>.<ext>
+// Save Product Image to NAS (Supports Multiple Angles)
+// Path: /mnt/qnap-vms/product-image/<userName>/<masterSku>/<color>[_<angle>].<ext>
 // ======================================================
 
-export const saveProductImageService = async ({ user, userName, masterSku, color, file }) => {
+export const saveProductImageService = async ({
+  user,
+  userName,
+  masterSku,
+  color,
+  file,
+  isAdditional = false,
+  angle = null,
+  replaceFileName = null,
+}) => {
   const targetDir = await getProductImageDir(userName, masterSku);
-  const ext = path.extname(file.originalname).toLowerCase() || '.png';
-  const cleanColor = sanitizeFileName(color || 'default');
+  const ext = path.extname(file.originalname).toLowerCase() || ".png";
+  const cleanColor = sanitizeFileName(color || "default");
 
-  // Remove previous image for this color if any
-  try {
-    const existing = await fs.promises.readdir(targetDir);
-    for (const f of existing) {
-      if (path.parse(f).name.toLowerCase() === cleanColor.toLowerCase()) {
-        await fs.promises.unlink(path.join(targetDir, f)).catch(() => { });
+  let fileName = "";
+  if (replaceFileName) {
+    // Replacing a specific angle file
+    const safeReplace = path.basename(replaceFileName);
+    try {
+      await fs.promises.unlink(path.join(targetDir, safeReplace)).catch(() => {});
+    } catch {}
+    const baseReplace = path.parse(safeReplace).name;
+    fileName = `${baseReplace}${ext}`;
+  } else if (isAdditional || angle) {
+    // Adding another angle for this color without removing existing ones
+    let safeAngle = angle ? sanitizeFileName(angle) : null;
+    if (!safeAngle) {
+      const existing = await fs.promises.readdir(targetDir).catch(() => []);
+      let maxIndex = 1;
+      for (const f of existing) {
+        const base = path.parse(f).name;
+        if (base.toLowerCase() === cleanColor.toLowerCase()) {
+          maxIndex = Math.max(maxIndex, 1);
+        } else if (base.toLowerCase().startsWith(cleanColor.toLowerCase() + "_")) {
+          const suffix = base.slice(cleanColor.length + 1);
+          const num = parseInt(suffix, 10);
+          if (!isNaN(num)) {
+            maxIndex = Math.max(maxIndex, num);
+          }
+        }
       }
+      safeAngle = String(maxIndex + 1);
     }
-  } catch (e) { }
+    fileName = `${cleanColor}_${safeAngle}${ext}`;
+  } else {
+    // Primary / cover image: replace base color file only, keeping additional angles
+    try {
+      const existing = await fs.promises.readdir(targetDir);
+      for (const f of existing) {
+        const base = path.parse(f).name.toLowerCase();
+        if (base === cleanColor.toLowerCase()) {
+          await fs.promises.unlink(path.join(targetDir, f)).catch(() => {});
+        }
+      }
+    } catch (e) {}
+    fileName = `${cleanColor}${ext}`;
+  }
 
-  const fileName = `${cleanColor}${ext}`;
   const filePath = path.join(targetDir, fileName);
   await fs.promises.writeFile(filePath, file.buffer);
 
-  const relativeImageUrl = `/api/v1/products/image?masterSku=${encodeURIComponent(masterSku)}&color=${encodeURIComponent(cleanColor)}`;
+  const relativeImageUrl = `/api/v1/products/image?masterSku=${encodeURIComponent(masterSku)}&color=${encodeURIComponent(cleanColor)}&filename=${encodeURIComponent(fileName)}`;
+  const primaryRelativeUrl = `/api/v1/products/image?masterSku=${encodeURIComponent(masterSku)}&color=${encodeURIComponent(cleanColor)}`;
 
-  // Track image in database
+  // Track primary image in database
   try {
     const product = await prisma.product.findFirst({
       where: { masterSku },
@@ -1650,8 +1706,7 @@ export const saveProductImageService = async ({ user, userName, masterSku, color
         .map((v) => v.id);
 
       const updatePayload = {
-        imageUrl: relativeImageUrl,
-
+        imageUrl: primaryRelativeUrl,
         imgfileurl: filePath,
       };
 
@@ -1681,5 +1736,174 @@ export const saveProductImageService = async ({ user, userName, masterSku, color
     color: cleanColor,
     fileName,
     imageUrl: `${relativeImageUrl}&t=${Date.now()}`,
+    primaryImageUrl: `${primaryRelativeUrl}&t=${Date.now()}`,
+  };
+};
+
+// ======================================================
+// Delete Product Image / Angle
+// ======================================================
+
+export const deleteProductImageService = async ({ user, userName, masterSku, color, filename }) => {
+  const targetDir = await getProductImageDir(userName, masterSku);
+  const cleanColor = sanitizeFileName(color || "default");
+
+  if (filename) {
+    const safeFile = path.basename(filename);
+    const filePath = path.join(targetDir, safeFile);
+    if (fs.existsSync(filePath)) {
+      await fs.promises.unlink(filePath).catch(() => {});
+    }
+  } else {
+    const existing = await fs.promises.readdir(targetDir).catch(() => []);
+    for (const f of existing) {
+      const base = path.parse(f).name.toLowerCase();
+      if (base === cleanColor.toLowerCase() || base.startsWith(cleanColor.toLowerCase() + "_")) {
+        await fs.promises.unlink(path.join(targetDir, f)).catch(() => {});
+      }
+    }
+  }
+
+  return { success: true, masterSku, color, filename };
+};
+
+// ======================================================
+// Reorder Product Images (Shuffle - First Image becomes Main)
+// ======================================================
+
+export const reorderProductImagesService = async ({ userName, masterSku, color, fileNames }) => {
+  if (!masterSku || !color || !Array.isArray(fileNames) || fileNames.length === 0) {
+    throw new Error("masterSku, color, and fileNames array are required.");
+  }
+
+  const cleanColor = sanitizeFileName(color || "default");
+  let targetDir = await getProductImageDir(userName, masterSku);
+
+  // If first file is not found in targetDir, search across storage roots to find the directory
+  const firstSafe = path.basename(fileNames[0]);
+  if (!fs.existsSync(path.join(targetDir, firstSafe))) {
+    const foundPath = await findProductImageFile(masterSku, color, userName, firstSafe);
+    if (foundPath) {
+      targetDir = path.dirname(foundPath);
+    }
+  }
+
+  // Two-step safe rename to prevent collisions
+  // Step 1: Rename files in fileNames to unique temporary names
+  const tempRenames = [];
+  const timestamp = Date.now();
+  for (let i = 0; i < fileNames.length; i++) {
+    const originalName = path.basename(fileNames[i]);
+    const originalPath = path.join(targetDir, originalName);
+    if (fs.existsSync(originalPath)) {
+      const ext = path.extname(originalName).toLowerCase() || ".png";
+      const tempName = `__tmp_reorder_${timestamp}_${i}_${Math.random().toString(36).substring(2, 6)}${ext}`;
+      const tempPath = path.join(targetDir, tempName);
+      await fs.promises.rename(originalPath, tempPath);
+      tempRenames.push({ originalPath, tempPath, ext, newIndex: i });
+    }
+  }
+
+  // Step 2: Rename from temp names to their final positional names
+  // Index 0 is the MAIN image: cleanColor.ext
+  // Index i (i >= 1): cleanColor_${i + 1}.ext
+  let newMainFilePath = null;
+  const completedRenames = [];
+  for (const item of tempRenames) {
+    const { originalPath, tempPath, ext, newIndex } = item;
+    const finalName = newIndex === 0 ? `${cleanColor}${ext}` : `${cleanColor}_${newIndex + 1}${ext}`;
+    const finalPath = path.join(targetDir, finalName);
+    await fs.promises.rename(tempPath, finalPath);
+    completedRenames.push({ originalPath, tempPath, finalPath });
+    if (newIndex === 0) {
+      newMainFilePath = finalPath;
+    }
+  }
+
+  // Update Database: primary imageUrl & imgfileurl
+  const primaryRelativeUrl = `/api/v1/products/image?masterSku=${encodeURIComponent(masterSku)}&color=${encodeURIComponent(cleanColor)}`;
+
+  try {
+    const product = await prisma.product.findFirst({
+      where: { masterSku },
+      include: {
+        variants: {
+          include: {
+            attributes: {
+              include: { productAttribute: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (product) {
+      const matchedVariantIds = (product.variants || [])
+        .filter((v) => {
+          const colAttr = v.attributes?.find((a) =>
+            ["colour", "color"].includes((a.productAttribute?.attributeName || "").toLowerCase().trim())
+          );
+          if (colAttr) {
+            return colAttr.attributeValue?.toLowerCase().trim() === cleanColor.toLowerCase().trim();
+          }
+          return false;
+        })
+        .map((v) => v.id);
+
+      const updatePayload = {
+        imageUrl: primaryRelativeUrl,
+        ...(newMainFilePath ? { imgfileurl: newMainFilePath } : {}),
+      };
+
+      if (matchedVariantIds.length > 0) {
+        await prisma.productVariant.updateMany({
+          where: { id: { in: matchedVariantIds } },
+          data: updatePayload,
+        });
+      } else if (product.variants?.length === 1) {
+        await prisma.productVariant.updateMany({
+          where: { productId: product.id },
+          data: updatePayload,
+        });
+      }
+
+      await prisma.product.update({
+        where: { id: product.id },
+        data: updatePayload,
+      });
+    }
+  } catch (dbErr) {
+    // Roll back disk renames so disk and DB never go out of sync
+    try {
+      for (const r of completedRenames) {
+        if (fs.existsSync(r.finalPath)) {
+          await fs.promises.rename(r.finalPath, r.tempPath);
+        }
+      }
+      for (const r of completedRenames) {
+        if (fs.existsSync(r.tempPath)) {
+          await fs.promises.rename(r.tempPath, r.originalPath);
+        }
+      }
+    } catch (rollbackErr) {
+      console.error("Failed to rollback reordered images after DB error:", rollbackErr);
+    }
+    throw dbErr;
+  }
+
+  // Return the updated gallery for this SKU
+  const { galleryByColor } = await findAllProductImagesForSku(masterSku);
+  const updatedGallery =
+    galleryByColor[cleanColor] ||
+    Object.entries(galleryByColor).find(([k]) => k.toLowerCase() === cleanColor.toLowerCase())?.[1] ||
+    Object.values(galleryByColor)[0] ||
+    [];
+
+  return {
+    success: true,
+    masterSku,
+    color: cleanColor,
+    primaryImageUrl: `${primaryRelativeUrl}&t=${Date.now()}`,
+    gallery: updatedGallery,
   };
 };

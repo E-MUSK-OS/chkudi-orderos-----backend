@@ -12,7 +12,12 @@ import { AppError } from "../utils/AppError.js";
 import prisma from "../config/prisma.js";
 import { checkInventoryNotifications } from "./inventoryNotification.service.js";
 
-export const syncProductInventoryService = async (productId, userId, tx = prisma) => {
+export const syncProductInventoryService = async (
+  productId,
+  userId,
+  tx = prisma,
+  warehouseStocks = null
+) => {
   if (!productId || !userId) return;
 
   try {
@@ -63,11 +68,33 @@ export const syncProductInventoryService = async (productId, userId, tx = prisma
       variants = [baseVariant];
     }
 
+    const hasCustomAllocations =
+      Array.isArray(warehouseStocks) && warehouseStocks.length > 0;
+    const allocationMap = new Map();
+    if (hasCustomAllocations) {
+      for (const entry of warehouseStocks) {
+        if (entry?.warehouseId) {
+          allocationMap.set(entry.warehouseId, {
+            openingStock: Math.max(0, Number(entry.openingStock) || 0),
+            reorderLevel: Math.max(0, Number(entry.reorderLevelStock ?? entry.reorderLevel) || 0),
+          });
+        }
+      }
+    }
+
     const openingStock = Number(product.openingStock) || 0;
     const reorderLevel = Number(product.reorderLevelStock) || 10;
 
+    const targetWarehouses = hasCustomAllocations
+      ? warehouses.filter((w) => allocationMap.has(w.id))
+      : warehouses;
+
     for (const variant of variants) {
-      for (const warehouse of warehouses) {
+      for (const warehouse of targetWarehouses) {
+        const customAlloc = allocationMap.get(warehouse.id);
+        const targetStock = customAlloc ? customAlloc.openingStock : openingStock;
+        const targetReorder = customAlloc ? customAlloc.reorderLevel : reorderLevel;
+
         const existing =
           (variant.inventories || []).find((inv) => inv.warehouseId === warehouse.id) ||
           (await tx.productInventory.findUnique({
@@ -85,20 +112,20 @@ export const syncProductInventoryService = async (productId, userId, tx = prisma
               productVariantId: variant.id,
               warehouseId: warehouse.id,
               userId,
-              availableStock: openingStock,
+              availableStock: targetStock,
               reservedStock: 0,
               incomingStock: 0,
               damagedStock: 0,
-              reorderLevel: reorderLevel,
+              reorderLevel: targetReorder,
             },
           });
         } else {
           await tx.productInventory.update({
             where: { id: existing.id },
             data: {
-              reorderLevel: reorderLevel,
-              ...(product.openingStock !== null && product.openingStock !== undefined
-                ? { availableStock: openingStock }
+              reorderLevel: targetReorder,
+              ...(customAlloc || (product.openingStock !== null && product.openingStock !== undefined)
+                ? { availableStock: targetStock }
                 : {}),
             },
           });

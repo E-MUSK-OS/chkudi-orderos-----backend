@@ -27,6 +27,7 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "order-process/flipkart/awb-scan": "order-process/flipkart/awb-scan",
   "products-analytics/amazon": "products-analytics/amazon",
   "transaction/sales/po-based": "transaction/sales/po-based",
+  "offline-sales/product-gallery": "offline-sales/product-gallery",
   "offline-sales/sales-challan": "offline-sales/sales-challan",
   "offline-sales/sales-invoice": "offline-sales/sales-invoice",
   "purchase/finish-goods/challan": "purchase/finish-goods/challan",

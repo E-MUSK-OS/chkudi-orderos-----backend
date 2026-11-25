@@ -37,7 +37,7 @@ export async function getAmazonAuthUrlController(req, res, next) {
  * Handles redirect from Amazon Seller Central OAuth.
  */
 export async function handleAmazonOAuthCallbackController(req, res) {
-  const frontendUrl = process.env.FRONTEND_URL || "https://chakudee.com";
+  const frontendUrl = process.env.FRONTEND_URL || "https://netuorderos.io";
   const { spapi_oauth_code, state, selling_partner_id, error, error_description } = req.query;
 
   try {

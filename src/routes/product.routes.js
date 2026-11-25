@@ -1,6 +1,6 @@
-import uploadImage from '../middleware/uploadImage.middleware.js';
+import uploadImage, { validateImageMagicBytes } from '../middleware/uploadImage.middleware.js';
 import express from "express";
-import { requirePermission } from "../middleware/permission.middleware.js";
+import { requirePermission, requireAnyPermission } from "../middleware/permission.middleware.js";
 
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
@@ -19,6 +19,9 @@ import {
   uploadProductImage,
   getProductImages,
   streamProductImage,
+  deleteProductImage,
+  reorderProductImages,
+  reviseProductPrices,
 } from "../controllers/product.controller.js";
 
 const router = express.Router();
@@ -36,13 +39,69 @@ router.post("/", verifyJWT, requirePermission("settings/manage-product", "create
 
 router.get("/stats", verifyJWT, requirePermission("settings/manage-product", "read"), getProductStats);
 
+router.get(
+  "/gallery",
+  verifyJWT,
+  requireAnyPermission([
+    ["offline-sales/product-gallery", "read"],
+    ["offline-sales/sales-challan", "read"],
+    ["settings/manage-product", "read"],
+  ]),
+  getAllProducts
+);
+
+router.patch(
+  "/revise-prices",
+  verifyJWT,
+  requireAnyPermission([
+    ["offline-sales/product-gallery", "update"],
+    ["offline-sales/sales-challan", "update"],
+    ["settings/manage-product", "update"],
+  ]),
+  reviseProductPrices
+);
+
 router.get("/", verifyJWT, requirePermission("settings/manage-product", "read"), getAllProducts);
 
 
-// Product Image endpoints (NAS VMS storage)
-router.post("/upload-image", verifyJWT, uploadImage.fields([{ name: "image", maxCount: 1 }, { name: "file", maxCount: 1 }]), uploadProductImage);
+// Product Image endpoints (NAS VMS storage, supports multiple angle images)
+router.post(
+  "/upload-image",
+  verifyJWT,
+  requireAnyPermission([
+    ["settings/manage-product", "update"],
+    ["settings/manage-product", "create"],
+    ["offline-sales/product-gallery", "update"],
+  ]),
+  uploadImage.fields([
+    { name: "image", maxCount: 10 },
+    { name: "file", maxCount: 10 },
+    { name: "images", maxCount: 10 },
+  ]),
+  validateImageMagicBytes,
+  uploadProductImage
+);
 router.get("/images", verifyJWT, getProductImages);
 router.get("/image", streamProductImage);
+router.post(
+  "/reorder-images",
+  verifyJWT,
+  requireAnyPermission([
+    ["settings/manage-product", "update"],
+    ["offline-sales/product-gallery", "update"],
+  ]),
+  reorderProductImages
+);
+router.delete(
+  "/image",
+  verifyJWT,
+  requireAnyPermission([
+    ["settings/manage-product", "delete"],
+    ["settings/manage-product", "update"],
+    ["offline-sales/product-gallery", "update"],
+  ]),
+  deleteProductImage
+);
 
 router.get("/:id", verifyJWT, requirePermission("settings/manage-product", "read"), getProductById);
 

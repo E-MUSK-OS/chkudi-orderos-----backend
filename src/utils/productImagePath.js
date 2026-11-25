@@ -88,11 +88,23 @@ export const getProductImageDir = async (userName, masterSku) => {
  * Finds an existing image file for a given masterSku and color.
  * Searches primary NAS location under /mnt/qnap-vms/product-image first,
  * then checks local fallback if needed.
+ * Optionally matches a specific angle or filename.
  */
-export const findProductImageFile = async (masterSku, color, preferredUserName = null) => {
+export const findProductImageFile = async (masterSku, color, preferredUserName = null, requestedFileName = null) => {
   const cleanSku = sanitizeFileName(masterSku);
   const cleanColor = sanitizeFileName(color).toLowerCase();
-  if (!cleanSku || !cleanColor) return null;
+  const cleanFilename = requestedFileName ? path.basename(requestedFileName) : null;
+  if (!cleanSku) return null;
+
+  const matchFile = (fileName) => {
+    const ext = path.extname(fileName).toLowerCase();
+    if (!SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) return false;
+    if (cleanFilename) {
+      return fileName.toLowerCase() === cleanFilename.toLowerCase();
+    }
+    const base = path.parse(fileName).name.toLowerCase();
+    return base === cleanColor || base === `${cleanColor}_1` || base.startsWith(`${cleanColor}_`);
+  };
 
   const searchRoots = [];
   const primaryRoot = getProductImageRoot();
@@ -111,12 +123,7 @@ export const findProductImageFile = async (masterSku, color, preferredUserName =
         const userSkuDir = path.join(root, cleanUser, cleanSku);
         if (fs.existsSync(userSkuDir)) {
           const files = await fs.promises.readdir(userSkuDir);
-          const matched = files.find((f) => {
-            const ext = path.extname(f).toLowerCase();
-            if (!SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) return false;
-            const base = path.parse(f).name.toLowerCase();
-            return base === cleanColor;
-          });
+          const matched = files.find(matchFile);
           if (matched) return path.join(userSkuDir, matched);
         }
       }
@@ -128,12 +135,7 @@ export const findProductImageFile = async (masterSku, color, preferredUserName =
         const skuDir = path.join(root, dirent.name, cleanSku);
         if (fs.existsSync(skuDir)) {
           const files = await fs.promises.readdir(skuDir);
-          const matched = files.find((f) => {
-            const ext = path.extname(f).toLowerCase();
-            if (!SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) return false;
-            const base = path.parse(f).name.toLowerCase();
-            return base === cleanColor;
-          });
+          const matched = files.find(matchFile);
           if (matched) return path.join(skuDir, matched);
         }
       }
@@ -146,14 +148,15 @@ export const findProductImageFile = async (masterSku, color, preferredUserName =
 };
 
 /**
- * Finds all product images for a given masterSku across all users.
- * Returns an object mapping colorName => file info
+ * Finds all product images and angle variations for a given masterSku across all users.
+ * Returns an object containing primaryByColor and galleryByColor (all angle files per color).
  */
 export const findAllProductImagesForSku = async (masterSku) => {
   const cleanSku = sanitizeFileName(masterSku);
-  if (!cleanSku) return {};
+  if (!cleanSku) return { primaryByColor: {}, galleryByColor: {} };
 
-  const imagesByColor = {};
+  const primaryByColor = {};
+  const galleryByColor = {};
   const searchRoots = [];
   const primaryRoot = getProductImageRoot();
   if (primaryRoot) {
@@ -170,20 +173,70 @@ export const findAllProductImagesForSku = async (masterSku) => {
         const skuDir = path.join(root, dirent.name, cleanSku);
         if (fs.existsSync(skuDir)) {
           const files = await fs.promises.readdir(skuDir);
+          // Sort files so main color image (no _N suffix) is always 1st, followed by _2, _3, ... numerically
+          const parseImageSortKey = (fileName) => {
+            const name = path.parse(fileName).name;
+            const match = name.match(/^(.*)_(\d+)$/);
+            if (match) {
+              return { colorKey: match[1].toLowerCase(), num: parseInt(match[2], 10) };
+            }
+            return { colorKey: name.toLowerCase(), num: 1 };
+          };
+          files.sort((a, b) => {
+            const ka = parseImageSortKey(a);
+            const kb = parseImageSortKey(b);
+            if (ka.colorKey !== kb.colorKey) {
+              return ka.colorKey.localeCompare(kb.colorKey, undefined, { sensitivity: "base" });
+            }
+            return ka.num - kb.num;
+          });
+
           for (const f of files) {
             const ext = path.extname(f).toLowerCase();
-            if (SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) {
-              const colorName = path.parse(f).name;
-              // Avoid duplicate colors (case-insensitively check)
-              const existingKey = Object.keys(imagesByColor).find(
+            if (!SUPPORTED_IMAGE_EXTENSIONS.includes(ext)) continue;
+            const baseName = path.parse(f).name;
+
+            let colorName = baseName;
+            let angle = "1";
+            const angleMatch = baseName.match(/^(.*)_(\d+)$/);
+            if (angleMatch) {
+              colorName = angleMatch[1];
+              angle = angleMatch[2];
+            }
+
+            const matchedKey =
+              Object.keys(galleryByColor).find(
                 (k) => k.toLowerCase() === colorName.toLowerCase()
-              );
-              if (!existingKey) {
-                imagesByColor[colorName] = {
-                  fileName: f,
-                  color: colorName,
-                  filePath: path.join(skuDir, f),
-                };
+              ) || colorName;
+
+            if (!galleryByColor[matchedKey]) {
+              galleryByColor[matchedKey] = [];
+            }
+
+            const isAlreadyAdded = galleryByColor[matchedKey].some(
+              (item) => item.fileName.toLowerCase() === f.toLowerCase()
+            );
+
+            if (!isAlreadyAdded) {
+              let mtime = "";
+              try {
+                const stat = fs.statSync(path.join(skuDir, f));
+                mtime = `&t=${Math.round(stat.mtimeMs)}`;
+              } catch {}
+              const fileObj = {
+                fileName: f,
+                color: matchedKey,
+                angle,
+                filePath: path.join(skuDir, f),
+                url: `/api/v1/products/image?masterSku=${encodeURIComponent(cleanSku)}&color=${encodeURIComponent(matchedKey)}&filename=${encodeURIComponent(f)}${mtime}`,
+              };
+              galleryByColor[matchedKey].push(fileObj);
+
+              if (
+                !primaryByColor[matchedKey] ||
+                baseName.toLowerCase() === matchedKey.toLowerCase()
+              ) {
+                primaryByColor[matchedKey] = fileObj;
               }
             }
           }
@@ -194,5 +247,9 @@ export const findAllProductImagesForSku = async (masterSku) => {
     }
   }
 
-  return imagesByColor;
+  return {
+    ...primaryByColor,
+    primaryByColor,
+    galleryByColor,
+  };
 };

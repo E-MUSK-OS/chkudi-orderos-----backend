@@ -268,6 +268,17 @@ export const updateProductVariantService = async (id, userId, data) => {
     throw new Error("Product Variant not found.");
   }
 
+  const { expectedUpdatedAt, ...updateFields } = data;
+  if (expectedUpdatedAt && variant.updatedAt) {
+    const expectedMs = new Date(expectedUpdatedAt).getTime();
+    const actualMs = new Date(variant.updatedAt).getTime();
+    if (!Number.isNaN(expectedMs) && expectedMs !== actualMs) {
+      const conflictErr = new Error("Conflict: Variant was modified by another user or tab. Please reload and try again.");
+      conflictErr.statusCode = 409;
+      throw conflictErr;
+    }
+  }
+
   // Product Exists
   const product = await getProductById(
     data.productId ?? variant.productId,
@@ -345,13 +356,13 @@ export const updateProductVariantService = async (id, userId, data) => {
     : (variant.generateBarcode || product.generateBarcode || "No");
 
   const updated = await updateProductVariant(id, userId, {
-    ...data,
-    ...(data.variantSku !== undefined ? { variantSku: finalUpdateSku } : {}),
-    ...(data.asin !== undefined ? { asin: data.asin?.trim() || null } : {}),
-    ...(data.myntraSku !== undefined ? { myntraSku: data.myntraSku?.trim() || null } : {}),
-    ...(data.fsnCode !== undefined ? { fsnCode: data.fsnCode?.trim() || null } : {}),
-    ...(data.rackAddress !== undefined ? { rackAddress: data.rackAddress?.trim() || null } : {}),
-    ...(data.generateBarcode !== undefined ? { generateBarcode: data.generateBarcode?.trim() || "No" } : {}),
+    ...updateFields,
+    ...(updateFields.variantSku !== undefined ? { variantSku: finalUpdateSku } : {}),
+    ...(updateFields.asin !== undefined ? { asin: updateFields.asin?.trim() || null } : {}),
+    ...(updateFields.myntraSku !== undefined ? { myntraSku: updateFields.myntraSku?.trim() || null } : {}),
+    ...(updateFields.fsnCode !== undefined ? { fsnCode: updateFields.fsnCode?.trim() || null } : {}),
+    ...(updateFields.rackAddress !== undefined ? { rackAddress: updateFields.rackAddress?.trim() || null } : {}),
+    ...(updateFields.generateBarcode !== undefined ? { generateBarcode: updateFields.generateBarcode?.trim() || "No" } : {}),
   });
 
   // Sync to AsinImport table on variant update

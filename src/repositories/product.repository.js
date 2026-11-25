@@ -55,7 +55,8 @@ function generateCartesianCombinations(attributesWithParts) {
 // ======================================================
 
 export const createProduct = async (data) => {
-  const { attributes = [], ...productData } = data;
+  const { attributes = [], warehouseStocks, ...productData } = data;
+  void warehouseStocks;
   const updateData = { ...productData };
   if (Array.isArray(productData.colors)) {
     updateData.colors = productData.colors;
@@ -266,6 +267,15 @@ export const getProductsByUserId = async (userId) => {
               productAttribute: true,
             },
           },
+          inventories: {
+            select: {
+              id: true,
+              availableStock: true,
+              reservedStock: true,
+              reorderLevel: true,
+              warehouseId: true,
+            },
+          },
         },
       },
     },
@@ -296,6 +306,11 @@ export const getProductById = async (id, userId) => {
               productAttribute: true,
             },
           },
+          inventories: {
+            include: {
+              warehouse: true,
+            },
+          },
         },
       },
     },
@@ -321,7 +336,8 @@ export const findProductByMasterSku = async (masterSku, userId) => {
 // ======================================================
 
 export const updateProduct = async (id, data) => {
-  const { attributes = [], ...productData } = data;
+  const { attributes = [], warehouseStocks, ...productData } = data;
+  void warehouseStocks;
   const updateData = { ...productData };
   if (Array.isArray(productData.colors)) {
     updateData.colors = { set: productData.colors };

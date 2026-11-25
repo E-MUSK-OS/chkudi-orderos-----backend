@@ -16,8 +16,8 @@ const httpServer = createServer(app);
 const allowedOrigins = [
   "http://localhost:3000",
   "http://127.0.0.1:3000",
-  "https://chakudee.com",
-  "https://www.chakudee.com",
+  "https://netuorderos.io",
+  "https://www.netuorderos.io",
   "https://chkudi-orderos-frontend.vercel.app",
 ];
 
@@ -31,9 +31,9 @@ const io = new Server(httpServer, {
       if (!origin) return callback(null, true);
       if (
         allowedOrigins.includes(origin) ||
-        origin === "https://chakudee.com" ||
-        origin === "https://www.chakudee.com" ||
-        origin.endsWith(".chakudee.com") ||
+        origin === "https://netuorderos.io" ||
+        origin === "https://www.netuorderos.io" ||
+        origin.endsWith(".netuorderos.io") ||
         /^http:\/\/localhost:\d+$/.test(origin) ||
         /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
         /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin)
