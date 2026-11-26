@@ -44,7 +44,6 @@ import requestedPoRoutes from "./requestedPo.routes.js";
 import settingMastersRoutes from "./settingMasters.routes.js";
 import contactRoutes from "./contact.routes.js";
 import amazonRoutes from "../modules/amazon/index.js";
-import qzRoutes from "./qz.routes.js";
 
 const router = Router();
 
@@ -99,6 +98,5 @@ router.use("/requested-pos", requestedPoRoutes);
 router.use("/setting-masters", settingMastersRoutes);
 router.use("/contact", contactRoutes);
 router.use("/amazon", amazonRoutes);
-router.use("/qz", qzRoutes);
 
 export default router;
