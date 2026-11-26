@@ -1,4 +1,5 @@
 import prisma from "../config/prisma.js";
+import { getIO } from "../socket/socket.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 import {
   findClientConfigByWorkspaceId,
@@ -6,6 +7,37 @@ import {
 } from "../repositories/clientConfiguration.repository.js";
 
 export const EXCLUDED_FIELDS = new Set(["__field_initialized__"]);
+
+export const emitSettingMastersSync = (userId, payload = {}) => {
+  try {
+    const normalized = payload.field ? normalizeFieldKey(payload.field) : undefined;
+    const eventPayload = { ...payload, field: normalized, timestamp: Date.now() };
+    if (userId) {
+      getIO().to(`user:${userId}`).emit("setting_masters:updated", eventPayload);
+    } else {
+      getIO().emit("setting_masters:updated", eventPayload);
+    }
+  } catch (err) {
+    console.debug("[SettingMasters] Socket emit skipped:", err?.message);
+  }
+};
+
+export const getFieldAliases = (key) => {
+  const norm = normalizeFieldKey(key);
+  const raw = String(key || "").trim().toLowerCase();
+  const aliasMap = {
+    color: ["color", "colour", "colours"],
+    category: ["category", "productcategory"],
+    subcategory: ["subcategory", "productsubcategory"],
+    brand: ["brand", "brandname"],
+    company: ["company", "companyname"],
+    department: ["department", "userdepartment"],
+    size: ["size", "sizes", "sizelist"],
+    gstrate: ["gstrate", "gst"],
+  };
+  const set = new Set([norm, raw, ...(aliasMap[norm] || [])].filter(Boolean));
+  return Array.from(set);
+};
 
 const checkSettingMastersEditable = async (userId) => {
   // Setting Masters is accessible for configuration in both modes.
@@ -243,11 +275,11 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
   size: {
     label: "Size List",
-    defaults: ["XS", "S", "M", "L", "XL", "2XL", "3XL", "4XL", "28", "30", "32", "34", "36", "38"],
+    defaults: ["XS", "S", "M", "L", "XL", "XXL", "4XL", "28", "30", "32", "34", "36", "38", "40", "42", "44", "46", "48"],
   },
   gender: {
     label: "Gender",
-    defaults: ["Men", "Women", "Kids", "Boys", "Girls", "Unisex"],
+    defaults: ["Man", "Women", "Boy", "Girl", "Unisex"],
   },
   rackaddress: {
     label: "Rack Address",
@@ -255,7 +287,7 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
   availability: {
     label: "Availability",
-    defaults: ["Public", "Private", "Wholesale"],
+    defaults: ["Public", "Private", "Semi-Private", "Wholesale"],
   },
   gstrate: {
     label: "GST Rate (%)",
@@ -422,25 +454,53 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
 };
 
+const getBuiltinVersionSignature = () => {
+  return Object.entries(BUILTIN_OTHER_DROPDOWNS)
+    .map(([k, v]) => `${normalizeFieldKey(k)}:${(v.defaults || []).join("|")}`)
+    .join(";");
+};
+
+const getConfigDataObj = async (userId) => {
+  const config = await findClientConfigByWorkspaceId(userId).catch(() => null);
+  return (config?.configurationData && typeof config.configurationData === "object")
+    ? { ...config.configurationData }
+    : {};
+};
+
+const saveConfigDataObj = async (userId, cfgData) => {
+  await upsertClientConfigByWorkspaceId(
+    userId,
+    { configurationData: cfgData },
+    userId
+  ).catch(() => null);
+};
+
+export const getDeletedDefaultsMap = async (userId) => {
+  const cfgData = await getConfigDataObj(userId);
+  const raw = cfgData.deletedDefaultOptions;
+  const map = new Map();
+  if (raw && typeof raw === "object") {
+    for (const [k, arr] of Object.entries(raw)) {
+      const norm = normalizeFieldKey(k);
+      if (Array.isArray(arr)) {
+        map.set(
+          norm,
+          new Set(arr.map((v) => String(v || "").trim().toLowerCase()).filter(Boolean))
+        );
+      }
+    }
+  }
+  return map;
+};
+
 /**
- * Checks whether Setting Master defaults have been seeded for the workspace
+ * Checks whether Setting Master defaults have been seeded at the current version
  */
 export const isWorkspaceDefaultsSeeded = async (userId) => {
   if (!userId) return false;
   try {
-    const config = await findClientConfigByWorkspaceId(userId).catch(() => null);
-    if (config?.configurationData && typeof config.configurationData === "object") {
-      if (config.configurationData.settingMastersSeeded) {
-        return true;
-      }
-    }
-    const count = await prisma.dropdownOption.count({
-      where: {
-        userId,
-        NOT: { field: { in: Array.from(EXCLUDED_FIELDS) } },
-      },
-    }).catch(() => 0);
-    if (count > 50) {
+    const cfgData = await getConfigDataObj(userId);
+    if (cfgData.syncedBuiltinVersion === getBuiltinVersionSignature()) {
       return true;
     }
   } catch (err) {
@@ -450,71 +510,119 @@ export const isWorkspaceDefaultsSeeded = async (userId) => {
 };
 
 /**
- * Seeds all 285 default values for all 50 groups into DropdownOption table.
- * Strictly avoids creating any __field_initialized__ dummy/marker rows,
- * and immediately purges any legacy __field_initialized__ rows from the database.
+ * Syncs all built-in defaults into DropdownOption per field without duplicating case variants
+ * or resurrecting options explicitly deleted by the user.
  */
 export const seedAllSettingMasterDefaultsService = async (userId, { force = false } = {}) => {
   if (!userId) return { success: false, count: 0 };
 
-  // 1. Permanently wipe out all __field_initialized__ marker rows
+  // Purge legacy marker/tombstone rows while migrating any legacy __DELETED__ values into deletedDefaultOptions
+  const cfgData = await getConfigDataObj(userId);
+  const deletedMap = {
+    ...(cfgData.deletedDefaultOptions && typeof cfgData.deletedDefaultOptions === "object"
+      ? cfgData.deletedDefaultOptions
+      : {}),
+  };
+  const syncedFieldsMap = {
+    ...(cfgData.syncedFieldDefaults && typeof cfgData.syncedFieldDefaults === "object"
+      ? cfgData.syncedFieldDefaults
+      : {}),
+  };
+
+  if (force) {
+    Object.keys(deletedMap).forEach((k) => {
+      deletedMap[k] = [];
+    });
+  } else {
+    try {
+      const legacyTombstones = await prisma.dropdownOption.findMany({
+        where: { userId, label: "__DELETED__" },
+        select: { id: true, field: true, value: true },
+      });
+      if (legacyTombstones.length > 0) {
+        for (const t of legacyTombstones) {
+          const nf = normalizeFieldKey(t.field);
+          const list = new Set((deletedMap[nf] || []).map((x) => String(x).toLowerCase()));
+          if (t.value) list.add(t.value.trim().toLowerCase());
+          deletedMap[nf] = Array.from(list);
+        }
+        await prisma.dropdownOption.deleteMany({
+          where: { id: { in: legacyTombstones.map((t) => t.id) } },
+        });
+      }
+    } catch {}
+  }
+
   await prisma.dropdownOption.deleteMany({
     where: { field: "__field_initialized__" },
   }).catch(() => {});
 
-  const alreadySeeded = await isWorkspaceDefaultsSeeded(userId);
-  if (alreadySeeded && !force) {
-    return { success: true, count: 0, message: "Already seeded" };
+  const currentVersion = getBuiltinVersionSignature();
+  if (!force && cfgData.syncedBuiltinVersion === currentVersion) {
+    return { success: true, count: 0, message: "Already up to date" };
   }
 
+  const existingAll = await prisma.dropdownOption.findMany({
+    where: { userId, NOT: { field: { in: Array.from(EXCLUDED_FIELDS) } } },
+    select: { field: true, value: true },
+  }).catch(() => []);
+
+  const existingByField = new Map();
+  existingAll.forEach((row) => {
+    const nf = normalizeFieldKey(row.field);
+    if (!existingByField.has(nf)) existingByField.set(nf, new Set());
+    if (row.value) existingByField.get(nf).add(row.value.trim().toLowerCase());
+  });
+
   let seededCount = 0;
+  const rowsToCreate = [];
+
   for (const [fieldKey, config] of Object.entries(BUILTIN_OTHER_DROPDOWNS)) {
     const normField = normalizeFieldKey(fieldKey);
     if (EXCLUDED_FIELDS.has(normField)) continue;
     const defaults = config.defaults || [];
+    const fieldSig = defaults.join("|");
+    if (!force && syncedFieldsMap[normField] === fieldSig) continue;
+
+    const existingSet = existingByField.get(normField) || new Set();
+    const deletedSet = new Set(
+      (deletedMap[normField] || []).map((x) => String(x).toLowerCase())
+    );
 
     for (const defVal of defaults) {
-      try {
-        await prisma.dropdownOption.upsert({
-          where: {
-            userId_field_value: {
-              userId,
-              field: normField,
-              value: defVal,
-            },
-          },
-          update: {},
-          create: {
-            userId,
-            field: normField,
-            value: defVal,
-            label: defVal,
-            isActive: true,
-          },
-        });
-        seededCount++;
-      } catch (err) {
-        // Skip duplicate or race condition
+      const defLower = defVal.trim().toLowerCase();
+      if (!defLower || existingSet.has(defLower) || (!force && deletedSet.has(defLower))) {
+        continue;
       }
+      existingSet.add(defLower);
+      rowsToCreate.push({
+        userId,
+        field: normField,
+        value: defVal,
+        label: defVal,
+        isActive: true,
+      });
+      seededCount++;
     }
+    existingByField.set(normField, existingSet);
+    syncedFieldsMap[normField] = fieldSig;
   }
 
-  // 2. Record seeded state in ClientConfiguration
-  try {
-    const existing = await findClientConfigByWorkspaceId(userId).catch(() => null);
-    const existingData = (existing?.configurationData && typeof existing.configurationData === "object")
-      ? existing.configurationData
-      : {};
-    await upsertClientConfigByWorkspaceId(userId, {
-      configurationData: {
-        ...existingData,
-        settingMastersSeeded: true,
-        settingMastersSeededAt: new Date().toISOString(),
-      },
-    }, userId).catch(() => null);
-  } catch (cfgErr) {
-    console.warn("Could not record settingMastersSeeded in ClientConfiguration:", cfgErr.message);
+  if (rowsToCreate.length > 0) {
+    await prisma.dropdownOption.createMany({
+      data: rowsToCreate,
+      skipDuplicates: true,
+    }).catch(() => {});
   }
+
+  await saveConfigDataObj(userId, {
+    ...cfgData,
+    deletedDefaultOptions: deletedMap,
+    syncedFieldDefaults: syncedFieldsMap,
+    syncedBuiltinVersion: currentVersion,
+    settingMastersSeeded: true,
+    settingMastersSeededAt: new Date().toISOString(),
+  });
 
   return { success: true, count: seededCount };
 };
@@ -523,49 +631,8 @@ export const seedAllSettingMasterDefaultsService = async (userId, { force = fals
  * Dynamically fetches all Field Groups (Strictly deduplicated via normalized keys)
  */
 export const getFieldGroupsService = async (userId) => {
-  // 1. Always purge any legacy __field_initialized__ marker rows
-  await prisma.dropdownOption.deleteMany({
-    where: { field: "__field_initialized__" },
-  }).catch(() => {});
+  await seedAllSettingMasterDefaultsService(userId).catch(() => {});
 
-  // 2. Ensure all setting master defaults are populated if not yet seeded
-  const isSeeded = await isWorkspaceDefaultsSeeded(userId);
-  if (!isSeeded) {
-    await seedAllSettingMasterDefaultsService(userId).catch(() => {});
-  } else {
-    // Backfill newly introduced built-in fields (like subcategory) once for existing workspaces
-    try {
-      const cfg = await findClientConfigByWorkspaceId(userId).catch(() => null);
-      const cfgData = (cfg?.configurationData && typeof cfg.configurationData === "object") ? cfg.configurationData : {};
-      if (!cfgData.subcategorySeeded) {
-        const existingSubCount = await prisma.dropdownOption.count({
-          where: { userId, field: { in: ["subcategory", "productsubcategory"] } },
-        });
-        if (existingSubCount === 0 && BUILTIN_OTHER_DROPDOWNS.subcategory?.defaults?.length) {
-          await prisma.dropdownOption.createMany({
-            data: BUILTIN_OTHER_DROPDOWNS.subcategory.defaults.map((defVal) => ({
-              userId,
-              field: "subcategory",
-              value: defVal,
-              label: defVal,
-              isActive: true,
-            })),
-            skipDuplicates: true,
-          });
-        }
-        await upsertClientConfigByWorkspaceId(userId, {
-          configurationData: {
-            ...cfgData,
-            subcategorySeeded: true,
-          },
-        }, userId).catch(() => null);
-      }
-    } catch {
-      // ignore backfill errors
-    }
-  }
-
-  // 3. Query distinct fields from DropdownOption in DB
   let dbFields = [];
   try {
     const distinct = await prisma.dropdownOption.findMany({
@@ -581,7 +648,6 @@ export const getFieldGroupsService = async (userId) => {
     console.error("Error querying distinct fields from DB:", err);
   }
 
-  // 4. Fetch all user options to count options per group
   let userOptions = [];
   try {
     userOptions = await prisma.dropdownOption.findMany({
@@ -595,19 +661,24 @@ export const getFieldGroupsService = async (userId) => {
     console.error("Error fetching user options:", err);
   }
 
-  // 5. Build map of user options by normalized field
+  // Case-insensitive deduplicated options per normalized field
   const userOptionsByField = new Map();
+  const seenPerField = new Map();
   userOptions.forEach((opt) => {
+    if (opt.label === "__DELETED__") return;
     const norm = normalizeFieldKey(opt.field);
     if (EXCLUDED_FIELDS.has(norm)) return;
-    if (!userOptionsByField.has(norm)) userOptionsByField.set(norm, []);
+    if (!userOptionsByField.has(norm)) {
+      userOptionsByField.set(norm, []);
+      seenPerField.set(norm, new Set());
+    }
+    const valKey = String(opt.value || "").trim().toLowerCase();
+    if (!valKey || seenPerField.get(norm).has(valKey)) return;
+    seenPerField.get(norm).add(valKey);
     userOptionsByField.get(norm).push(opt);
   });
 
-  // 6. Combine built-in dropdowns + all dynamic fields from DB using normalized key
   const fieldKeyMap = new Map();
-
-  // Add all built-in definitions
   Object.keys(BUILTIN_OTHER_DROPDOWNS).forEach((key) => {
     const norm = normalizeFieldKey(key);
     if (EXCLUDED_FIELDS.has(norm)) return;
@@ -618,7 +689,6 @@ export const getFieldGroupsService = async (userId) => {
     });
   });
 
-  // Merge DB fields: if normalized key exists, reuse it; otherwise create dynamic entry
   dbFields.forEach((dbField) => {
     const norm = normalizeFieldKey(dbField);
     if (EXCLUDED_FIELDS.has(norm)) return;
@@ -635,24 +705,18 @@ export const getFieldGroupsService = async (userId) => {
     .filter(([normKey]) => !EXCLUDED_FIELDS.has(normKey))
     .map(([normKey, config]) => {
       const customForField = userOptionsByField.get(normKey) || [];
-      const totalCount = customForField.length;
-      const activeCount = customForField.filter((o) => o.isActive !== false).length;
-
       return {
         id: config.field,
         field: config.field,
         label: config.label,
-        totalCount,
-        activeCount,
+        totalCount: customForField.length,
+        activeCount: customForField.filter((o) => o.isActive !== false).length,
       };
     });
 
-  // Sort groups in A-Z order by label
   groups.sort((a, b) =>
     a.label.localeCompare(b.label, undefined, { sensitivity: "base" })
   );
-
-  // Assign sequential 1..N numbering in A-Z order
   groups.forEach((g, idx) => {
     g.no = idx + 1;
   });
@@ -661,7 +725,8 @@ export const getFieldGroupsService = async (userId) => {
 };
 
 /**
- * Ensures built-in default values for a field group are present in DB without any marker row.
+ * Ensures built-in default values for a specific field group are present in DB
+ * (skipping any values the user explicitly deleted).
  */
 export const ensureFieldDefaultsInDb = async (userId, field) => {
   if (!userId || !field) return;
@@ -672,31 +737,71 @@ export const ensureFieldDefaultsInDb = async (userId, field) => {
   if (!builtin || !builtin.defaults || builtin.defaults.length === 0) return;
 
   try {
-    const isSeeded = await isWorkspaceDefaultsSeeded(userId);
-    if (isSeeded) {
-      // Workspace is already seeded; honor deletions and customizations
+    const cfgData = await getConfigDataObj(userId);
+    const fieldSig = builtin.defaults.join("|");
+    if (cfgData.syncedFieldDefaults?.[normField] === fieldSig) {
       return;
     }
 
+    const aliases = getFieldAliases(normField);
+    const existingRows = await prisma.dropdownOption.findMany({
+      where: { userId, field: { in: aliases, mode: "insensitive" } },
+      select: { id: true, value: true, label: true },
+    }).catch(() => []);
+
+    const deletedSet = new Set(
+      (cfgData.deletedDefaultOptions?.[normField] || []).map((v) => String(v).toLowerCase())
+    );
+    const existingSet = new Set();
+
+    for (const r of existingRows) {
+      if (r.label === "__DELETED__") {
+        if (r.value) deletedSet.add(r.value.trim().toLowerCase());
+        await prisma.dropdownOption.delete({ where: { id: r.id } }).catch(() => {});
+      } else if (r.value) {
+        existingSet.add(r.value.trim().toLowerCase());
+      }
+    }
+
+    const toInsert = [];
     for (const defVal of builtin.defaults) {
-      await prisma.dropdownOption.upsert({
-        where: {
-          userId_field_value: {
-            userId,
-            field: normField,
-            value: defVal,
-          },
-        },
-        update: {},
-        create: {
-          userId,
-          field: normField,
-          value: defVal,
-          label: defVal,
-          isActive: true,
-        },
+      const defLower = defVal.trim().toLowerCase();
+      if (!defLower || existingSet.has(defLower) || deletedSet.has(defLower)) continue;
+      existingSet.add(defLower);
+      toInsert.push({
+        userId,
+        field: normField,
+        value: defVal,
+        label: defVal,
+        isActive: true,
+      });
+    }
+
+    if (toInsert.length > 0) {
+      await prisma.dropdownOption.createMany({
+        data: toInsert,
+        skipDuplicates: true,
       }).catch(() => {});
     }
+
+    const nextDeletedMap = {
+      ...(cfgData.deletedDefaultOptions && typeof cfgData.deletedDefaultOptions === "object"
+        ? cfgData.deletedDefaultOptions
+        : {}),
+      [normField]: Array.from(deletedSet),
+    };
+    const nextSyncedFields = {
+      ...(cfgData.syncedFieldDefaults && typeof cfgData.syncedFieldDefaults === "object"
+        ? cfgData.syncedFieldDefaults
+        : {}),
+      [normField]: fieldSig,
+    };
+
+    await saveConfigDataObj(userId, {
+      ...cfgData,
+      deletedDefaultOptions: nextDeletedMap,
+      syncedFieldDefaults: nextSyncedFields,
+    });
   } catch (err) {
     console.error(`ensureFieldDefaultsInDb error for ${normField}:`, err.message);
   }
@@ -712,113 +817,45 @@ export const getFieldOptionsService = async (userId, field) => {
     return [];
   }
 
-  // Ensure defaults are present in DB if not yet seeded
   await ensureFieldDefaultsInDb(userId, normField);
 
   const builtin = BUILTIN_OTHER_DROPDOWNS[normField];
   const defaults = builtin ? builtin.defaults : [];
+  const aliases = getFieldAliases(normField);
 
   let dbOptions = [];
   try {
-    const fieldQueries = [
-      { field: { equals: field, mode: "insensitive" } },
-      { field: { equals: normField, mode: "insensitive" } },
-    ];
-    if (normField === "color") {
-      fieldQueries.push({ field: { equals: "colour", mode: "insensitive" } });
-      fieldQueries.push({ field: { equals: "colours", mode: "insensitive" } });
-    }
-
     dbOptions = await prisma.dropdownOption.findMany({
       where: {
         userId,
-        OR: fieldQueries,
+        field: { in: aliases, mode: "insensitive" },
         NOT: { field: { in: Array.from(EXCLUDED_FIELDS) } },
       },
       orderBy: { createdAt: "asc" },
     });
   } catch (err) {
-    console.warn(`Initial query failed for field ${field}, retrying once:`, err.message);
-    try {
-      dbOptions = await prisma.dropdownOption.findMany({
-        where: {
-          userId,
-          OR: [
-            { field: { equals: field, mode: "insensitive" } },
-            { field: { equals: normField, mode: "insensitive" } },
-          ],
-          NOT: { field: { in: Array.from(EXCLUDED_FIELDS) } },
-        },
-        orderBy: { createdAt: "asc" },
-      });
-    } catch (retryErr) {
-      console.error(`Retry query also failed for field ${field}:`, retryErr.message);
-    }
+    console.error(`Failed to fetch options for field ${field}:`, err.message);
   }
 
-  const validDbOptions = (dbOptions || []).filter(
-    (o) => !EXCLUDED_FIELDS.has(normalizeFieldKey(o.field))
-  );
-
-  // One-time backfill for Product Sub Category on already-seeded workspaces
-  if (normField === "subcategory" && validDbOptions.length === 0 && defaults.length > 0) {
-    try {
-      const cfg = await findClientConfigByWorkspaceId(userId).catch(() => null);
-      const cfgData = (cfg?.configurationData && typeof cfg.configurationData === "object") ? cfg.configurationData : {};
-      if (!cfgData.subcategorySeeded) {
-        await prisma.dropdownOption.createMany({
-          data: defaults.map((defVal) => ({
-            userId,
-            field: "subcategory",
-            value: defVal,
-            label: defVal,
-            isActive: true,
-          })),
-          skipDuplicates: true,
-        });
-        await upsertClientConfigByWorkspaceId(userId, {
-          configurationData: { ...cfgData, subcategorySeeded: true },
-        }, userId).catch(() => null);
-        const seededRows = await prisma.dropdownOption.findMany({
-          where: { userId, field: "subcategory" },
-          orderBy: { createdAt: "asc" },
-        });
-        validDbOptions.push(...seededRows);
-      }
-    } catch {
-      // ignore backfill errors
-    }
-  }
-
-  const isSeeded = await isWorkspaceDefaultsSeeded(userId);
   const merged = [];
+  const seenValues = new Set();
 
-  if (validDbOptions.length > 0) {
-    validDbOptions.forEach((dbOpt) => {
-      merged.push({
-        id: dbOpt.id,
-        field,
-        value: dbOpt.value,
-        label: dbOpt.label || dbOpt.value,
-        isActive: dbOpt.isActive !== false,
-        isDefault: defaults.some((d) => d.toLowerCase() === dbOpt.value.toLowerCase()),
-        createdAt: dbOpt.createdAt,
-      });
+  (dbOptions || []).forEach((dbOpt) => {
+    if (dbOpt.label === "__DELETED__") return;
+    if (EXCLUDED_FIELDS.has(normalizeFieldKey(dbOpt.field))) return;
+    const valKey = String(dbOpt.value || "").trim().toLowerCase();
+    if (!valKey || seenValues.has(valKey)) return;
+    seenValues.add(valKey);
+    merged.push({
+      id: dbOpt.id,
+      field: normField,
+      value: dbOpt.value,
+      label: dbOpt.label || dbOpt.value,
+      isActive: dbOpt.isActive !== false,
+      isDefault: defaults.some((d) => d.toLowerCase() === valKey),
+      createdAt: dbOpt.createdAt,
     });
-  } else if (!isSeeded && defaults.length > 0) {
-    // Only if workspace is completely unseeded, provide built-in defaults
-    defaults.forEach((defVal) => {
-      merged.push({
-        id: `default_${normField}_${defVal}`,
-        field,
-        value: defVal,
-        label: defVal,
-        isActive: true,
-        isDefault: true,
-        createdAt: null,
-      });
-    });
-  }
+  });
 
   // Group into default options and newly added (custom) options
   const defaultItems = merged.filter((item) => item.isDefault);
@@ -852,37 +889,111 @@ export const getFieldOptionsService = async (userId, field) => {
 };
 
 /**
+ * Shared case-insensitive, normalized upsert for dropdown options across all modules.
+ * Prevents case-variant duplicates and respects deleted defaults when respectDeleted=true.
+ */
+export const upsertUniqueDropdownOption = async (
+  userId,
+  { field, value, label, respectDeleted = false, emitSync = false } = {}
+) => {
+  if (!userId || !field || !value) return null;
+  const normField = normalizeFieldKey(field);
+  if (!normField || EXCLUDED_FIELDS.has(normField)) return null;
+
+  const cleanValue = String(value).trim();
+  const cleanLabel = label ? String(label).trim() : cleanValue;
+  if (!cleanValue) return null;
+
+  await ensureFieldDefaultsInDb(userId, normField);
+
+  // Respect user's Setting Master deletion when saving existing entities
+  if (respectDeleted) {
+    const deletedMap = await getDeletedDefaultsMap(userId);
+    const deletedSet = deletedMap.get(normField);
+    if (deletedSet && deletedSet.has(cleanValue.toLowerCase())) {
+      return null;
+    }
+  } else {
+    // Explicit user creation (+ Other or Setting Masters + Add): clear deleted marker
+    try {
+      const cfgData = await getConfigDataObj(userId);
+      const deletedArr = cfgData.deletedDefaultOptions?.[normField];
+      if (Array.isArray(deletedArr)) {
+        const lower = cleanValue.toLowerCase();
+        const filtered = deletedArr.filter((x) => String(x).toLowerCase() !== lower);
+        if (filtered.length !== deletedArr.length) {
+          await saveConfigDataObj(userId, {
+            ...cfgData,
+            deletedDefaultOptions: {
+              ...cfgData.deletedDefaultOptions,
+              [normField]: filtered,
+            },
+          });
+        }
+      }
+    } catch {}
+  }
+
+  const aliases = getFieldAliases(normField);
+  const existing = await prisma.dropdownOption.findFirst({
+    where: {
+      userId,
+      field: { in: aliases, mode: "insensitive" },
+      OR: [
+        { value: { equals: cleanValue, mode: "insensitive" } },
+        { label: { equals: cleanValue, mode: "insensitive" } },
+      ],
+    },
+  }).catch(() => null);
+
+  let savedRecord;
+  if (existing) {
+    if (existing.label === "__DELETED__" && respectDeleted) {
+      return null;
+    }
+    savedRecord = await prisma.dropdownOption.update({
+      where: { id: existing.id },
+      data: {
+        label: existing.label === "__DELETED__" ? cleanLabel : (cleanLabel || existing.label),
+        isActive: true,
+      },
+    });
+  } else {
+    savedRecord = await prisma.dropdownOption.create({
+      data: {
+        userId,
+        field: normField,
+        value: cleanValue,
+        label: cleanLabel,
+        isActive: true,
+      },
+    });
+  }
+
+  if (emitSync) {
+    emitSettingMastersSync(userId, {
+      action: "create",
+      field: normField,
+      value: savedRecord.value,
+      label: savedRecord.label || savedRecord.value,
+    });
+  }
+
+  return savedRecord;
+};
+
+/**
  * Adds a new option to a field group
  */
 export const createOptionService = async (userId, { field, value, label }) => {
   await checkSettingMastersEditable(userId);
   if (!field || !value) throw new Error("Field and value are required");
-  const cleanField = normalizeFieldKey(field);
-  const cleanValue = value.trim();
-  const cleanLabel = label ? label.trim() : cleanValue;
-
-  // Ensure defaults are already in DB so newly added option sits alongside defaults
-  await ensureFieldDefaultsInDb(userId, cleanField);
-
-  return await prisma.dropdownOption.upsert({
-    where: {
-      userId_field_value: {
-        userId,
-        field: cleanField,
-        value: cleanValue,
-      },
-    },
-    update: {
-      label: cleanLabel,
-      isActive: true,
-    },
-    create: {
-      userId,
-      field: cleanField,
-      value: cleanValue,
-      label: cleanLabel,
-      isActive: true,
-    },
+  return await upsertUniqueDropdownOption(userId, {
+    field,
+    value,
+    label,
+    respectDeleted: false,
+    emitSync: true,
   });
 };
 
@@ -902,11 +1013,11 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "materialcategory":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, category: oldVal },
+            where: { userId, category: { equals: oldVal, mode: "insensitive" } },
             data: { category: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, category: oldVal },
+            where: { userId, category: { equals: oldVal, mode: "insensitive" } },
             data: { category: newVal },
           }),
         ]);
@@ -916,11 +1027,11 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "materialsubcategory":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, subCategory: oldVal },
+            where: { userId, subCategory: { equals: oldVal, mode: "insensitive" } },
             data: { subCategory: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, subCategory: oldVal },
+            where: { userId, subCategory: { equals: oldVal, mode: "insensitive" } },
             data: { subCategory: newVal },
           }),
         ]);
@@ -928,11 +1039,11 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "brand":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, brand: oldVal },
+            where: { userId, brand: { equals: oldVal, mode: "insensitive" } },
             data: { brand: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, brand: oldVal },
+            where: { userId, brand: { equals: oldVal, mode: "insensitive" } },
             data: { brand: newVal },
           }),
         ]);
@@ -940,24 +1051,42 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "unit":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, unit: oldVal },
+            where: { userId, unit: { equals: oldVal, mode: "insensitive" } },
             data: { unit: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, unit: oldVal },
+            where: { userId, unit: { equals: oldVal, mode: "insensitive" } },
             data: { unit: newVal },
           }),
         ]);
         break;
-      case "gender":
+      case "gender": {
+        const prodsWithGender = await prisma.product.findMany({
+          where: { userId, gender: { contains: oldVal, mode: "insensitive" } },
+          select: { id: true, gender: true },
+        }).catch(() => []);
+        for (const p of prodsWithGender) {
+          if (p.gender) {
+            const updatedGender = p.gender
+              .split(",")
+              .map((g) => (g.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : g.trim()))
+              .filter(Boolean)
+              .join(", ");
+            await prisma.product.update({ where: { id: p.id }, data: { gender: updatedGender } }).catch(() => {});
+          }
+        }
         await Promise.all([
-          prisma.product.updateMany({
-            where: { userId, gender: oldVal },
-            data: { gender: newVal },
-          }),
+          prisma.productVariantAttribute.updateMany({
+            where: {
+              productVariant: { product: { userId } },
+              productAttribute: { attributeName: { in: ["Gender", "gender"] } },
+              attributeValue: { equals: oldVal, mode: "insensitive" },
+            },
+            data: { attributeValue: newVal },
+          }).catch(() => {}),
           prisma.user.updateMany({
             where: {
-              gender: oldVal,
+              gender: { equals: oldVal, mode: "insensitive" },
               OR: [
                 { id: userId },
                 { userMapping: { superAdminId: userId } },
@@ -965,17 +1094,18 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
               ],
             },
             data: { gender: newVal },
-          }),
+          }).catch(() => {}),
         ]);
         break;
+      }
       case "referenceparty":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, referenceParty: oldVal },
+            where: { userId, referenceParty: { equals: oldVal, mode: "insensitive" } },
             data: { referenceParty: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, referenceParty: oldVal },
+            where: { userId, referenceParty: { equals: oldVal, mode: "insensitive" } },
             data: { referenceParty: newVal },
           }),
         ]);
@@ -983,19 +1113,19 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "rackaddress":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, rackAddress: oldVal },
+            where: { userId, rackAddress: { equals: oldVal, mode: "insensitive" } },
             data: { rackAddress: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, rackAddress: oldVal },
+            where: { userId, rackAddress: { equals: oldVal, mode: "insensitive" } },
             data: { rackAddress: newVal },
           }),
           prisma.productVariant.updateMany({
-            where: { product: { userId }, rackAddress: oldVal },
+            where: { product: { userId }, rackAddress: { equals: oldVal, mode: "insensitive" } },
             data: { rackAddress: newVal },
           }),
           prisma.materialVariant.updateMany({
-            where: { material: { userId }, rackAddress: oldVal },
+            where: { material: { userId }, rackAddress: { equals: oldVal, mode: "insensitive" } },
             data: { rackAddress: newVal },
           }),
         ]);
@@ -1003,69 +1133,73 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       case "availability":
         await Promise.all([
           prisma.product.updateMany({
-            where: { userId, availability: oldVal },
+            where: { userId, availability: { equals: oldVal, mode: "insensitive" } },
             data: { availability: newVal },
           }),
           prisma.material.updateMany({
-            where: { userId, availability: oldVal },
+            where: { userId, availability: { equals: oldVal, mode: "insensitive" } },
             data: { availability: newVal },
           }),
         ]);
         break;
       case "manufacturinggroup":
         await prisma.material.updateMany({
-          where: { userId, manufacturingGroup: oldVal },
+          where: { userId, manufacturingGroup: { equals: oldVal, mode: "insensitive" } },
           data: { manufacturingGroup: newVal },
         });
         break;
       case "costapplyingmode":
         await prisma.material.updateMany({
-          where: { userId, costApplyingMode: oldVal },
+          where: { userId, costApplyingMode: { equals: oldVal, mode: "insensitive" } },
           data: { costApplyingMode: newVal },
         });
         break;
       case "purchasetype":
         await prisma.material.updateMany({
-          where: { userId, purchaseType: oldVal },
+          where: { userId, purchaseType: { equals: oldVal, mode: "insensitive" } },
           data: { purchaseType: newVal },
         });
         break;
       case "issuemode":
         await prisma.material.updateMany({
-          where: { userId, issueMode: oldVal },
+          where: { userId, issueMode: { equals: oldVal, mode: "insensitive" } },
           data: { issueMode: newVal },
         });
         break;
       case "consumptionmode":
         await prisma.material.updateMany({
-          where: { userId, consumptionMode: oldVal },
+          where: { userId, consumptionMode: { equals: oldVal, mode: "insensitive" } },
           data: { consumptionMode: newVal },
         });
         break;
       case "foruse":
         await prisma.material.updateMany({
-          where: { userId, forUse: oldVal },
+          where: { userId, forUse: { equals: oldVal, mode: "insensitive" } },
           data: { forUse: newVal },
         });
         break;
       case "color": {
         const [productsWithColor, materialsWithColor] = await Promise.all([
           prisma.product.findMany({
-            where: { userId, colors: { has: oldVal } },
+            where: { userId, colors: { isEmpty: false } },
             select: { id: true, colors: true },
           }).catch(() => []),
           prisma.material.findMany({
-            where: { userId, colors: { has: oldVal } },
+            where: { userId, colors: { isEmpty: false } },
             select: { id: true, colors: true },
           }).catch(() => []),
         ]);
         for (const p of productsWithColor) {
-          const updated = p.colors.map((c) => (c.toLowerCase() === oldVal.toLowerCase() ? newVal : c));
-          await prisma.product.update({ where: { id: p.id }, data: { colors: updated } });
+          if (p.colors.some((c) => c.trim().toLowerCase() === oldVal.toLowerCase())) {
+            const updated = p.colors.map((c) => (c.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : c));
+            await prisma.product.update({ where: { id: p.id }, data: { colors: updated } });
+          }
         }
         for (const m of materialsWithColor) {
-          const updated = m.colors.map((c) => (c.toLowerCase() === oldVal.toLowerCase() ? newVal : c));
-          await prisma.material.update({ where: { id: m.id }, data: { colors: updated } });
+          if (m.colors.some((c) => c.trim().toLowerCase() === oldVal.toLowerCase())) {
+            const updated = m.colors.map((c) => (c.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : c));
+            await prisma.material.update({ where: { id: m.id }, data: { colors: updated } });
+          }
         }
         await Promise.all([
           prisma.productVariantAttribute.updateMany({
@@ -1138,62 +1272,180 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
       }
       case "marketplace": {
         const prods = await prisma.product.findMany({
-          where: { userId, marketplaces: { has: oldVal } },
-          select: { id: true, marketplaces: true },
+          where: { userId, marketplace: { contains: oldVal, mode: "insensitive" } },
+          select: { id: true, marketplace: true },
         }).catch(() => []);
         for (const p of prods) {
-          const updated = p.marketplaces.map((m) => (m.toLowerCase() === oldVal.toLowerCase() ? newVal : m));
-          await prisma.product.update({ where: { id: p.id }, data: { marketplaces: updated } });
+          if (p.marketplace) {
+            const updated = p.marketplace
+              .split(",")
+              .map((m) => (m.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : m.trim()))
+              .filter(Boolean)
+              .join(", ");
+            await prisma.product.update({ where: { id: p.id }, data: { marketplace: updated } });
+          }
         }
         break;
       }
       case "company": {
-        await prisma.company.updateMany({
-          where: { userId, companyName: oldVal },
-          data: { companyName: newVal },
-        }).catch(() => {});
+        await Promise.all([
+          prisma.company.updateMany({
+            where: { userId, companyName: { equals: oldVal, mode: "insensitive" } },
+            data: { companyName: newVal },
+          }).catch(() => {}),
+          prisma.employee.updateMany({
+            where: { userId, company: { equals: oldVal, mode: "insensitive" } },
+            data: { company: newVal },
+          }).catch(() => {}),
+        ]);
 
         const usersWithComp = await prisma.user.findMany({
           where: {
-            companies: { has: oldVal },
             OR: [
               { id: userId },
               { userMapping: { superAdminId: userId } },
               { userMapping: { adminId: userId } },
             ],
           },
-          select: { id: true, companies: true },
+          select: { id: true, company: true, companies: true },
         });
         for (const u of usersWithComp) {
-          const updatedComp = u.companies.map((c) => (c.toLowerCase() === oldVal.toLowerCase() ? newVal : c));
-          await prisma.user.update({
-            where: { id: u.id },
-            data: { companies: updatedComp },
-          });
+          const hasArr = (u.companies || []).some((c) => c.trim().toLowerCase() === oldVal.toLowerCase());
+          const hasStr = u.company && u.company.trim().toLowerCase() === oldVal.toLowerCase();
+          if (hasArr || hasStr) {
+            await prisma.user.update({
+              where: { id: u.id },
+              data: {
+                ...(hasArr ? { companies: u.companies.map((c) => (c.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : c)) } : {}),
+                ...(hasStr ? { company: newVal } : {}),
+              },
+            }).catch(() => {});
+          }
         }
         break;
       }
       case "department": {
+        await prisma.employee.updateMany({
+          where: { userId, department: { equals: oldVal, mode: "insensitive" } },
+          data: { department: newVal },
+        }).catch(() => {});
+
         const usersWithDept = await prisma.user.findMany({
           where: {
-            departments: { has: oldVal },
             OR: [
               { id: userId },
               { userMapping: { superAdminId: userId } },
               { userMapping: { adminId: userId } },
             ],
           },
-          select: { id: true, departments: true },
+          select: { id: true, department: true, departments: true },
         });
         for (const u of usersWithDept) {
-          const updatedDepts = u.departments.map((d) => (d.toLowerCase() === oldVal.toLowerCase() ? newVal : d));
-          await prisma.user.update({
-            where: { id: u.id },
-            data: { departments: updatedDepts },
-          });
+          const hasArr = (u.departments || []).some((d) => d.trim().toLowerCase() === oldVal.toLowerCase());
+          const hasStr = u.department && u.department.trim().toLowerCase() === oldVal.toLowerCase();
+          if (hasArr || hasStr) {
+            await prisma.user.update({
+              where: { id: u.id },
+              data: {
+                ...(hasArr ? { departments: u.departments.map((d) => (d.trim().toLowerCase() === oldVal.toLowerCase() ? newVal : d)) } : {}),
+                ...(hasStr ? { department: newVal } : {}),
+              },
+            }).catch(() => {});
+          }
         }
         break;
       }
+      case "businesstype":
+        await prisma.company.updateMany({
+          where: { userId, businessType: { equals: oldVal, mode: "insensitive" } },
+          data: { businessType: newVal },
+        }).catch(() => {});
+        break;
+      case "tradecategory":
+        await prisma.company.updateMany({
+          where: { userId, tradeCategory: { equals: oldVal, mode: "insensitive" } },
+          data: { tradeCategory: newVal },
+        }).catch(() => {});
+        break;
+      case "accounttype":
+        await Promise.all([
+          prisma.company.updateMany({
+            where: { userId, accountType: { equals: oldVal, mode: "insensitive" } },
+            data: { accountType: newVal },
+          }).catch(() => {}),
+          prisma.employee.updateMany({
+            where: { userId, accountType: { equals: oldVal, mode: "insensitive" } },
+            data: { accountType: newVal },
+          }).catch(() => {}),
+        ]);
+        break;
+      case "considerinpnl":
+        await prisma.company.updateMany({
+          where: { userId, considerInPnL: { equals: oldVal, mode: "insensitive" } },
+          data: { considerInPnL: newVal },
+        }).catch(() => {});
+        break;
+      case "designation":
+      case "employeedesignation":
+        await prisma.employee.updateMany({
+          where: { userId, designation: { equals: oldVal, mode: "insensitive" } },
+          data: { designation: newVal },
+        }).catch(() => {});
+        break;
+      case "salarytype":
+        await prisma.employee.updateMany({
+          where: { userId, salaryType: { equals: oldVal, mode: "insensitive" } },
+          data: { salaryType: newVal },
+        }).catch(() => {});
+        break;
+      case "workerprocess":
+        await prisma.employee.updateMany({
+          where: { userId, workerProcess: { equals: oldVal, mode: "insensitive" } },
+          data: { workerProcess: newVal },
+        }).catch(() => {});
+        break;
+      case "branch":
+        await prisma.employee.updateMany({
+          where: { userId, branch: { equals: oldVal, mode: "insensitive" } },
+          data: { branch: newVal },
+        }).catch(() => {});
+        break;
+      case "bloodgroup":
+        await prisma.employee.updateMany({
+          where: { userId, bloodGroup: { equals: oldVal, mode: "insensitive" } },
+          data: { bloodGroup: newVal },
+        }).catch(() => {});
+        break;
+      case "accounthead":
+        await prisma.party.updateMany({
+          where: { userId, accountHead: { equals: oldVal, mode: "insensitive" } },
+          data: { accountHead: newVal },
+        }).catch(() => {});
+        break;
+      case "challanfor":
+        await Promise.all([
+          prisma.salesChallan.updateMany({
+            where: { userId, challanFor: { equals: oldVal, mode: "insensitive" } },
+            data: { challanFor: newVal },
+          }).catch(() => {}),
+          prisma.purchaseChallan.updateMany({
+            where: { userId, challanFor: { equals: oldVal, mode: "insensitive" } },
+            data: { challanFor: newVal },
+          }).catch(() => {}),
+        ]);
+        break;
+      case "stockoutfrom":
+        await prisma.salesChallan.updateMany({
+          where: { userId, stockOutFrom: { equals: oldVal, mode: "insensitive" } },
+          data: { stockOutFrom: newVal },
+        }).catch(() => {});
+        break;
+      case "stockin":
+        await prisma.purchaseChallan.updateMany({
+          where: { userId, stockIn: { equals: oldVal, mode: "insensitive" } },
+          data: { stockIn: newVal },
+        }).catch(() => {});
+        break;
     }
   } catch (err) {
     console.error(`cascadeUpdateRecords error for ${normField}:`, err);
@@ -1211,104 +1463,112 @@ export const updateOptionService = async (userId, id, { field, value, label, isA
   const cleanLabel = label ? label.trim() : cleanValue;
   const cleanOldValue = oldValue ? oldValue.trim() : "";
   const cleanOldLabel = oldLabel ? oldLabel.trim() : "";
+  const aliases = getFieldAliases(cleanField);
 
-  // 1. Cascade update to existing records if value or label has changed
-  if (cleanOldValue && cleanValue && cleanOldValue !== cleanValue) {
-    await cascadeUpdateRecords(userId, normField, cleanOldValue, cleanValue);
+  await ensureFieldDefaultsInDb(userId, cleanField);
+
+  // Resolve real DB record even if legacy default_ prefix was passed
+  let existing = null;
+  if (id && !String(id).startsWith("default_")) {
+    existing = await prisma.dropdownOption.findUnique({ where: { id } }).catch(() => null);
   }
-  if (cleanOldLabel && cleanLabel && cleanOldLabel !== cleanLabel) {
+  if (!existing && (cleanOldValue || cleanValue)) {
+    const lookupVal = cleanOldValue || cleanValue;
+    existing = await prisma.dropdownOption.findFirst({
+      where: {
+        userId,
+        field: { in: aliases, mode: "insensitive" },
+        value: { equals: lookupVal, mode: "insensitive" },
+      },
+    }).catch(() => null);
+  }
+
+  const effectiveOldValue = cleanOldValue || existing?.value || "";
+
+  // 1. Cascade update to existing records if value or label changed
+  if (effectiveOldValue && cleanValue && effectiveOldValue !== cleanValue) {
+    await cascadeUpdateRecords(userId, normField, effectiveOldValue, cleanValue);
+  } else if (cleanOldLabel && cleanLabel && cleanOldLabel !== cleanLabel) {
     await cascadeUpdateRecords(userId, normField, cleanOldLabel, cleanLabel);
   }
 
-  // 2. If it's a default option override
-  if (id && String(id).startsWith("default_")) {
-    if (!cleanField || !cleanValue) throw new Error("Field and value are required for default override");
+  // 2. Clear deleted marker for new value if user is explicitly updating/activating it
+  if (cleanValue) {
+    try {
+      const cfgData = await getConfigDataObj(userId);
+      const deletedArr = cfgData.deletedDefaultOptions?.[normField];
+      if (Array.isArray(deletedArr)) {
+        const lowerNew = cleanValue.toLowerCase();
+        const filtered = deletedArr.filter((x) => String(x).toLowerCase() !== lowerNew);
+        if (filtered.length !== deletedArr.length) {
+          await saveConfigDataObj(userId, {
+            ...cfgData,
+            deletedDefaultOptions: { ...cfgData.deletedDefaultOptions, [normField]: filtered },
+          });
+        }
+      }
+    } catch {}
+  }
 
-    // If default value was renamed, hide old default with __DELETED__ so it doesn't linger as duplicate
-    if (cleanOldValue && cleanValue && cleanOldValue.toLowerCase() !== cleanValue.toLowerCase()) {
-      await prisma.dropdownOption.upsert({
+  let updated;
+  if (existing) {
+    // Merge case-insensitively if target value already exists on another row to avoid duplicates or P2002
+    if (cleanValue && existing.value.toLowerCase() !== cleanValue.toLowerCase()) {
+      const collision = await prisma.dropdownOption.findFirst({
         where: {
-          userId_field_value: {
-            userId,
-            field: cleanField,
-            value: cleanOldValue,
-          },
-        },
-        update: { label: "__DELETED__", isActive: false },
-        create: {
           userId,
+          id: { not: existing.id },
+          field: { in: aliases, mode: "insensitive" },
+          value: { equals: cleanValue, mode: "insensitive" },
+        },
+      }).catch(() => null);
+
+      if (collision) {
+        await prisma.dropdownOption.delete({ where: { id: existing.id } }).catch(() => {});
+        updated = await prisma.dropdownOption.update({
+          where: { id: collision.id },
+          data: {
+            field: cleanField,
+            value: cleanValue,
+            label: cleanLabel || collision.label,
+            isActive: isActive !== undefined ? Boolean(isActive) : true,
+          },
+        });
+      }
+    }
+
+    if (!updated) {
+      updated = await prisma.dropdownOption.update({
+        where: { id: existing.id },
+        data: {
           field: cleanField,
-          value: cleanOldValue,
-          label: "__DELETED__",
-          isActive: false,
+          ...(cleanValue ? { value: cleanValue } : {}),
+          ...(cleanLabel ? { label: cleanLabel } : {}),
+          ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
         },
       });
     }
-
-    return await prisma.dropdownOption.upsert({
-      where: {
-        userId_field_value: {
-          userId,
-          field: cleanField,
-          value: cleanValue,
-        },
-      },
-      update: {
-        label: cleanLabel,
-        isActive: isActive !== undefined ? Boolean(isActive) : true,
-      },
-      create: {
-        userId,
-        field: cleanField,
-        value: cleanValue,
-        label: cleanLabel,
-        isActive: isActive !== undefined ? Boolean(isActive) : true,
-      },
+  } else {
+    updated = await upsertUniqueDropdownOption(userId, {
+      field: cleanField,
+      value: cleanValue || effectiveOldValue,
+      label: cleanLabel,
+      respectDeleted: false,
+      emitSync: false,
     });
   }
 
-  // 3. It's a custom DB record (id exists in DropdownOption)
-  let existing = null;
-  if (id) {
-    existing = await prisma.dropdownOption.findUnique({ where: { id } }).catch(() => null);
-  }
-  const effectiveOldValue = cleanOldValue || (existing ? existing.value : "");
-  if (effectiveOldValue && cleanValue && effectiveOldValue !== cleanValue) {
-    await cascadeUpdateRecords(userId, normField, effectiveOldValue, cleanValue);
-  }
-
-  // If new value already exists under another record for this user & field, merge them to avoid P2002 error
-  if (cleanValue && existing && existing.value.toLowerCase() !== cleanValue.toLowerCase()) {
-    const existingWithNewValue = await prisma.dropdownOption.findUnique({
-      where: {
-        userId_field_value: {
-          userId,
-          field: cleanField,
-          value: cleanValue,
-        },
-      },
-    }).catch(() => null);
-
-    if (existingWithNewValue) {
-      await prisma.dropdownOption.delete({ where: { id: existing.id } }).catch(() => {});
-      return await prisma.dropdownOption.update({
-        where: { id: existingWithNewValue.id },
-        data: {
-          label: cleanLabel,
-          isActive: isActive !== undefined ? Boolean(isActive) : true,
-        },
-      });
-    }
-  }
-
-  return await prisma.dropdownOption.update({
-    where: { id },
-    data: {
-      ...(cleanValue ? { value: cleanValue } : {}),
-      ...(cleanLabel ? { label: cleanLabel } : {}),
-      ...(isActive !== undefined ? { isActive: Boolean(isActive) } : {}),
-    },
+  emitSettingMastersSync(userId, {
+    action: isActive !== undefined && !cleanValue ? "toggle" : "update",
+    field: normField,
+    oldValue: effectiveOldValue,
+    newValue: cleanValue || updated?.value,
+    oldLabel: cleanOldLabel,
+    newLabel: cleanLabel || updated?.label,
+    isActive: updated?.isActive,
   });
+
+  return updated;
 };
 
 /**
@@ -1319,22 +1579,25 @@ export const toggleOptionActiveService = async (userId, id, { field, value, isAc
 };
 
 /**
- * Hard deletes an option from the database (DropdownOption table)
+ * Deletes an option cleanly from Setting Masters without modifying existing product/entity records.
+ * Records deleted defaults in deletedDefaultOptions so they never respawn unless explicitly re-added.
  */
 export const deleteOptionService = async (userId, id, { field, value, label }) => {
   await checkSettingMastersEditable(userId);
   const normField = normalizeFieldKey(field);
   const cleanValue = value ? String(value).trim() : "";
   const cleanLabel = label ? String(label).trim() : "";
+  const aliases = getFieldAliases(normField);
 
-  // 1. Ensure field is marked initialized and defaults seeded before deleting, so deletions are permanently honored
   await ensureFieldDefaultsInDb(userId, normField);
 
   let targetValue = cleanValue;
+  let targetLabel = cleanLabel;
   if (id && !String(id).startsWith("default_")) {
     const existing = await prisma.dropdownOption.findUnique({ where: { id } }).catch(() => null);
     if (existing) {
       targetValue = existing.value;
+      targetLabel = targetLabel || existing.label || existing.value;
     }
   }
 
@@ -1342,40 +1605,68 @@ export const deleteOptionService = async (userId, id, { field, value, label }) =
     throw new Error("Value or ID is required to delete option");
   }
 
-  // 2. HARD DELETE from DropdownOption by primary key ID if an actual DB record exists
   if (id && !String(id).startsWith("default_")) {
-    await prisma.dropdownOption.delete({
-      where: { id },
-    }).catch(() => null);
+    await prisma.dropdownOption.delete({ where: { id } }).catch(() => null);
   }
 
-  // 3. HARD DELETE from DropdownOption by userId + field + value/label to ensure complete removal from DB
   const deleteConditions = [];
   if (targetValue) {
     deleteConditions.push({ value: { equals: targetValue, mode: "insensitive" } });
     deleteConditions.push({ label: { equals: targetValue, mode: "insensitive" } });
   }
-  if (cleanLabel && cleanLabel !== targetValue) {
-    deleteConditions.push({ value: { equals: cleanLabel, mode: "insensitive" } });
-    deleteConditions.push({ label: { equals: cleanLabel, mode: "insensitive" } });
+  if (targetLabel && targetLabel !== targetValue) {
+    deleteConditions.push({ value: { equals: targetLabel, mode: "insensitive" } });
+    deleteConditions.push({ label: { equals: targetLabel, mode: "insensitive" } });
   }
 
-  const deleted = await prisma.dropdownOption.deleteMany({
-    where: {
-      userId,
-      field: { in: [field, normField].filter(Boolean) },
-      OR: deleteConditions,
-    },
-  }).catch(() => null);
+  const deleted = deleteConditions.length > 0
+    ? await prisma.dropdownOption.deleteMany({
+        where: {
+          userId,
+          field: { in: aliases, mode: "insensitive" },
+          OR: deleteConditions,
+        },
+      }).catch(() => null)
+    : null;
+
+  // Record deleted values in deletedDefaultOptions so defaults & old entity distinct lists stay hidden
+  try {
+    const cfgData = await getConfigDataObj(userId);
+    const deletedMap = {
+      ...(cfgData.deletedDefaultOptions && typeof cfgData.deletedDefaultOptions === "object"
+        ? cfgData.deletedDefaultOptions
+        : {}),
+    };
+    const deletedSet = new Set(
+      (deletedMap[normField] || []).map((v) => String(v).toLowerCase())
+    );
+    if (targetValue) deletedSet.add(targetValue.toLowerCase());
+    if (targetLabel && targetLabel !== "__DELETED__") deletedSet.add(targetLabel.toLowerCase());
+    deletedMap[normField] = Array.from(deletedSet);
+
+    await saveConfigDataObj(userId, {
+      ...cfgData,
+      deletedDefaultOptions: deletedMap,
+    });
+  } catch {}
+
+  emitSettingMastersSync(userId, {
+    action: "delete",
+    field: normField,
+    value: targetValue,
+    label: targetLabel,
+  });
 
   return { success: true, count: deleted?.count || 1 };
 };
 
 /**
- * Merges all built-in default dropdown options with user-created overrides/custom options from DB.
- * Returns an array of options with { id, field, value, label, isActive, isDefault }.
+ * Returns all Setting Master dropdown options from DB (seeding any new un-deleted defaults first),
+ * strictly deduplicated case-insensitively per normalized field.
  */
 export const getAllMasterDropdownOptionsService = async (userId) => {
+  await seedAllSettingMasterDefaultsService(userId).catch(() => {});
+
   let dbOptions = [];
   try {
     dbOptions = await prisma.dropdownOption.findMany({
@@ -1386,91 +1677,37 @@ export const getAllMasterDropdownOptionsService = async (userId) => {
       orderBy: { createdAt: "asc" },
     });
   } catch (err) {
-    console.warn("Initial query failed for master dropdown options, retrying once:", err.message);
-    try {
-      dbOptions = await prisma.dropdownOption.findMany({
-        where: {
-          userId,
-          NOT: { field: { in: Array.from(EXCLUDED_FIELDS) } },
-        },
-        orderBy: { createdAt: "asc" },
-      });
-    } catch (retryErr) {
-      console.error("Retry query also failed for master dropdown options:", retryErr.message);
-    }
+    console.error("Error fetching master dropdown options:", err.message);
   }
 
-  const isSeeded = await isWorkspaceDefaultsSeeded(userId);
-
-  // Group DB options by normalized field -> Map(value.toLowerCase() -> opt) & Map(label.toLowerCase() -> opt)
-  const dbOptionsByField = new Map();
-  dbOptions.forEach((opt) => {
-    const norm = normalizeFieldKey(opt.field);
-    if (EXCLUDED_FIELDS.has(norm)) return;
-    if (!dbOptionsByField.has(norm)) {
-      dbOptionsByField.set(norm, new Map());
-    }
-    const fieldMap = dbOptionsByField.get(norm);
-    if (opt.value) {
-      fieldMap.set(String(opt.value).trim().toLowerCase(), opt);
-    }
-    if (opt.label) {
-      fieldMap.set(String(opt.label).trim().toLowerCase(), opt);
-    }
-  });
-
+  const seenPerField = new Map();
   const merged = [];
 
-  // Process all registered field groups
-  Object.keys(BUILTIN_OTHER_DROPDOWNS).forEach((fieldKey) => {
-    const norm = normalizeFieldKey(fieldKey);
-    if (EXCLUDED_FIELDS.has(norm)) return;
-    const config = BUILTIN_OTHER_DROPDOWNS[fieldKey];
-    const fieldDbMap = dbOptionsByField.get(norm);
-
-    if (fieldDbMap && fieldDbMap.size > 0) {
-      // Group is driven directly by database records
-      fieldDbMap.forEach((opt) => {
-        merged.push({
-          id: opt.id,
-          field: fieldKey,
-          value: opt.value,
-          label: opt.label || opt.value,
-          isActive: opt.isActive !== false,
-          isDefault: (config.defaults || []).some(
-            (d) => d.toLowerCase() === opt.value.toLowerCase() || d.toLowerCase() === (opt.label || "").toLowerCase()
-          ),
-        });
-      });
-    } else if (!isSeeded) {
-      // Workspace not seeded yet; provide built-in defaults as initial view
-      (config.defaults || []).forEach((defVal) => {
-        merged.push({
-          id: `default_${norm}_${defVal}`,
-          field: fieldKey,
-          value: defVal,
-          label: defVal,
-          isActive: true,
-          isDefault: true,
-        });
-      });
-    }
-  });
-
-  // Also include purely custom fields not in BUILTIN_OTHER_DROPDOWNS
-  dbOptions.forEach((opt) => {
+  (dbOptions || []).forEach((opt) => {
+    if (opt.label === "__DELETED__") return;
     const norm = normalizeFieldKey(opt.field);
-    if (EXCLUDED_FIELDS.has(norm)) return;
-    if (!BUILTIN_OTHER_DROPDOWNS[norm] && !merged.some((m) => m.id === opt.id)) {
-      merged.push({
-        id: opt.id,
-        field: opt.field,
-        value: opt.value,
-        label: opt.label || opt.value,
-        isActive: opt.isActive !== false,
-        isDefault: false,
-      });
-    }
+    if (!norm || EXCLUDED_FIELDS.has(norm)) return;
+
+    const valLower = String(opt.value || "").trim().toLowerCase();
+    if (!valLower) return;
+
+    if (!seenPerField.has(norm)) seenPerField.set(norm, new Set());
+    if (seenPerField.get(norm).has(valLower)) return;
+    seenPerField.get(norm).add(valLower);
+
+    const builtin = BUILTIN_OTHER_DROPDOWNS[norm];
+    const defaults = builtin?.defaults || [];
+
+    merged.push({
+      id: opt.id,
+      field: norm,
+      value: opt.value,
+      label: opt.label || opt.value,
+      isActive: opt.isActive !== false,
+      isDefault: defaults.some(
+        (d) => d.toLowerCase() === valLower || d.toLowerCase() === String(opt.label || "").trim().toLowerCase()
+      ),
+    });
   });
 
   return merged;

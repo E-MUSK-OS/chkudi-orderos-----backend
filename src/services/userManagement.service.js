@@ -1,6 +1,11 @@
 import bcrypt from "bcrypt";
 import prisma from "../config/prisma.js";
-import { getAllMasterDropdownOptionsService } from "./settingMasters.service.js";
+import {
+  getAllMasterDropdownOptionsService,
+  getDeletedDefaultsMap,
+  upsertUniqueDropdownOption,
+} from "./settingMasters.service.js";
+import { revokeAllAuthForUserService } from "./rememberMe.service.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 import {
   findManagedUsers,
@@ -621,6 +626,12 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
   }
 
   const updated = await updateUserData(id, updatePayload);
+  if (updatePayload.password || updatePayload.isActive === false) {
+    await revokeAllAuthForUserService(
+      id,
+      updatePayload.password ? "ADMIN_PASSWORD_CHANGE" : "ACCOUNT_DISABLED"
+    );
+  }
   return await resolveUserHierarchy(updated);
 };
 
@@ -696,12 +707,17 @@ export const updateUserStatusService = async ({ id, requestingUser, isActive }) 
     }
   }
 
-  return await updateUserStatusData(id, Boolean(isActive));
+  const statusRes = await updateUserStatusData(id, Boolean(isActive));
+  if (!isActive) {
+    await revokeAllAuthForUserService(id, "ACCOUNT_DISABLED");
+  }
+  return statusRes;
 };
 
 export const getUserDropdownOptionsService = async (userId) => {
-  const [savedOptions, companies, existingUsers] = await Promise.all([
+  const [savedOptions, deletedDefaultsMap, companies, existingUsers] = await Promise.all([
     getAllMasterDropdownOptionsService(userId),
+    getDeletedDefaultsMap(userId).catch(() => new Map()),
     prisma.company.findMany({
       where: { userId },
       select: { companyName: true },
@@ -725,21 +741,23 @@ export const getUserDropdownOptionsService = async (userId) => {
   const userDepts = existingUsers.flatMap((u) => u.departments || []).filter(Boolean);
   const userCompanies = companies.map((c) => c.companyName).filter(Boolean);
 
-  // Exclude inactive options
-  const disabledDepts = new Set(
-    savedOptions
+  // Exclude inactive + deleted options
+  const disabledDepts = new Set([
+    ...(deletedDefaultsMap.get("department") || []),
+    ...savedOptions
       .filter((o) => o.field.toLowerCase() === "department" && o.isActive === false)
-      .map((o) => o.value.toLowerCase())
-  );
+      .map((o) => o.value.toLowerCase()),
+  ]);
   const activeSavedDepts = savedOptions
     .filter((o) => o.field.toLowerCase() === "department" && o.isActive !== false)
     .map((o) => o.label || o.value);
 
-  const disabledCompanies = new Set(
-    savedOptions
+  const disabledCompanies = new Set([
+    ...(deletedDefaultsMap.get("company") || []),
+    ...savedOptions
       .filter((o) => o.field.toLowerCase() === "company" && o.isActive === false)
-      .map((o) => o.value.toLowerCase())
-  );
+      .map((o) => o.value.toLowerCase()),
+  ]);
   const activeSavedCompanies = savedOptions
     .filter((o) => o.field.toLowerCase() === "company" && o.isActive !== false)
     .map((o) => o.label || o.value);
@@ -779,25 +797,12 @@ export const saveUserDropdownOptionService = async (userId, data) => {
   if (!field || !value) {
     throw new Error("Field and value are required.");
   }
-  const cleanField = field.trim().toLowerCase();
-  const cleanValue = value.trim();
-  const cleanLabel = label ? label.trim() : cleanValue;
-
-  return await prisma.dropdownOption.upsert({
-    where: {
-      userId_field_value: {
-        userId,
-        field: cleanField,
-        value: cleanValue,
-      },
-    },
-    update: { label: cleanLabel },
-    create: {
-      userId,
-      field: cleanField,
-      value: cleanValue,
-      label: cleanLabel,
-    },
+  return await upsertUniqueDropdownOption(userId, {
+    field,
+    value,
+    label,
+    respectDeleted: false,
+    emitSync: true,
   });
 };
 

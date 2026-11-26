@@ -459,31 +459,15 @@ export const findMaterialByName = async (materialName, userId) => {
 // Dropdown Option Repository
 // ======================================================
 
-export const upsertDropdownOption = async (userId, { field, value, label }) => {
-  if (!field || !value) return null;
-  const cleanField = field.trim().toLowerCase();
-  const cleanValue = value.trim();
-  const cleanLabel = label ? label.trim() : cleanValue;
+import { upsertUniqueDropdownOption } from "../services/settingMasters.service.js";
 
-  return await prisma.dropdownOption.upsert({
-    where: {
-      userId_field_value: {
-        userId,
-        field: cleanField,
-        value: cleanValue,
-      },
-    },
-    update: {
-      label: cleanLabel,
-      isActive: true,
-    },
-    create: {
-      userId,
-      field: cleanField,
-      value: cleanValue,
-      label: cleanLabel,
-      isActive: true,
-    },
+export const upsertDropdownOption = async (userId, { field, value, label, respectDeleted = true, emitSync = false }) => {
+  return await upsertUniqueDropdownOption(userId, {
+    field,
+    value,
+    label,
+    respectDeleted,
+    emitSync,
   });
 };
 

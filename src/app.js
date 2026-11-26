@@ -10,8 +10,13 @@ import { errorHandler } from "./middleware/error.middleware.js";
 import "./crons/sheetDraft.cron.js";
 import "./crons/amazonOrder.cron.js";
 import "./crons/flipkartOrder.cron.js";
+import "./crons/rememberMeCleanup.cron.js";
+import { isAllowedOrigin } from "./middleware/csrf.middleware.js";
 
 const app = express();
+
+// Trust reverse proxy headers (X-Forwarded-Proto, X-Forwarded-For) for Secure cookie & IP detection
+app.set("trust proxy", Number.parseInt(process.env.TRUST_PROXY || "1", 10) || 1);
 
 const allowedOrigins = [
   "http://localhost:3000",
@@ -29,18 +34,10 @@ app.use(
   cors({
     origin: (origin, callback) => {
       if (!origin) return callback(null, true);
-      if (
-        allowedOrigins.includes(origin) ||
-        origin === "https://netuorderos.io" ||
-        origin === "https://www.netuorderos.io" ||
-        origin.endsWith(".netuorderos.io") ||
-        /^http:\/\/localhost:\d+$/.test(origin) ||
-        /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
-        /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin)
-      ) {
+      if (allowedOrigins.includes(origin) || isAllowedOrigin(origin)) {
         return callback(null, true);
       }
-      return callback(null, true);
+      return callback(new Error("Not allowed by CORS"));
     },
     credentials: true,
   }),
@@ -49,6 +46,10 @@ app.use(
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    hsts:
+      process.env.NODE_ENV === "production"
+        ? { maxAge: 31536000, includeSubDomains: true }
+        : false,
   }),
 );
 app.use(compression());

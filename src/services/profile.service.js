@@ -3,6 +3,7 @@ import {
   updateProfile,
 } from "../repositories/profile.repository.js";
 import { findUserByEmailOrUsername } from "../repositories/userManagement.repository.js";
+import { revokeAllAuthForUserService } from "./rememberMe.service.js";
 
 export const getProfileService = async (userId) => {
   const user = await getProfileById(userId);
@@ -17,8 +18,13 @@ export const getProfileService = async (userId) => {
 export const updateProfileService = async (userId, data) => {
   const payload = { ...data };
 
+  let emailChanged = false;
   if (payload.email) {
     const cleanEmail = payload.email.toLowerCase().trim();
+    const currentUser = await getProfileById(userId);
+    if (currentUser && currentUser.email.toLowerCase() !== cleanEmail) {
+      emailChanged = true;
+    }
     const existing = await findUserByEmailOrUsername(cleanEmail, null);
     if (existing && existing.id !== userId) {
       throw new Error("A user with this email address already exists.");
@@ -33,5 +39,9 @@ export const updateProfileService = async (userId, data) => {
     payload.fullName = payload.fullName.trim();
   }
 
-  return await updateProfile(userId, payload);
+  const updated = await updateProfile(userId, payload);
+  if (emailChanged) {
+    await revokeAllAuthForUserService(userId, "EMAIL_CHANGED");
+  }
+  return updated;
 };

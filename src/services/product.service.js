@@ -21,7 +21,7 @@ import { updateVariantsStatusByProduct } from "../repositories/productVariant.re
 import { upsertAsinImport } from "../repositories/asinImport.repository.js";
 import prisma from "../config/prisma.js";
 import { syncProductInventoryService } from "./inventory.service.js";
-import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb } from "./settingMasters.service.js";
+import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb, getDeletedDefaultsMap } from "./settingMasters.service.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 
 // ======================================================
@@ -1465,11 +1465,12 @@ const DEFAULT_WORKER_PROCESSES = [
 ];
 
 export const getDropdownOptionsService = async (userId) => {
-  let [userSaved, parties, existingProducts, variantColorAttrs] = await Promise.all([
+  const [userSaved, deletedDefaultsMap, parties, existingProducts, variantColorAttrs] = await Promise.all([
     getAllMasterDropdownOptionsService(userId).catch((err) => {
       console.error("Error fetching master dropdown options:", err);
       return getDropdownOptionsByUserId(userId).catch(() => []);
     }),
+    getDeletedDefaultsMap(userId).catch(() => new Map()),
     getPartiesByUserId(userId).catch((err) => {
       console.error("Error fetching parties:", err);
       return [];
@@ -1519,11 +1520,14 @@ export const getDropdownOptionsService = async (userId) => {
 
   const productColors = (existingProducts || []).flatMap((p) => p.colors || []).filter(Boolean);
 
-  // Build disabled lookup set to ensure deactivated options never leak through distinct lists
+  // Build disabled + deleted lookup sets so deleted or deactivated options never leak through distinct lists
   const disabledMap = new Map();
+  deletedDefaultsMap.forEach((delSet, nf) => {
+    disabledMap.set(nf, new Set(delSet));
+  });
   (userSaved || []).forEach((o) => {
     if (o.isActive === false || o.label === "__DELETED__") {
-      const f = o.field.toLowerCase();
+      const f = normalizeFieldKey(o.field);
       if (!disabledMap.has(f)) disabledMap.set(f, new Set());
       if (o.value) disabledMap.get(f).add(o.value.trim().toLowerCase());
       if (o.label && o.label !== "__DELETED__") disabledMap.get(f).add(o.label.trim().toLowerCase());
@@ -1532,43 +1536,12 @@ export const getDropdownOptionsService = async (userId) => {
 
   const isNotDisabled = (field, val) => {
     if (val === null || val === undefined) return false;
-    const disabledSet = disabledMap.get(field.toLowerCase());
+    const disabledSet = disabledMap.get(normalizeFieldKey(field));
     return !disabledSet || !disabledSet.has(String(val).trim().toLowerCase());
   };
 
-  // Auto-seed default business types, trade categories, account heads & employee fields into DB if user doesn't have them yet
-  const defaultsToCheck = [
-    { field: "businesstype", list: DEFAULT_BUSINESS_TYPES },
-    { field: "tradecategory", list: DEFAULT_TRADE_CATEGORIES },
-    { field: "accounthead", list: DEFAULT_ACCOUNT_HEADS },
-    { field: "department", list: DEFAULT_DEPARTMENTS },
-    { field: "designation", list: DEFAULT_DESIGNATIONS },
-    { field: "salarytype", list: DEFAULT_SALARY_TYPES },
-    { field: "workerprocess", list: DEFAULT_WORKER_PROCESSES },
-  ];
-
-  const toInsert = [];
-  for (const item of defaultsToCheck) {
-    const hasField = userSaved.some((o) => o.field.toLowerCase() === item.field);
-    if (!hasField) {
-      for (const val of item.list) {
-        toInsert.push({ userId, field: item.field, value: val, label: val });
-      }
-    }
-  }
-
-  if (toInsert.length > 0) {
-    await prisma.dropdownOption.createMany({
-      data: toInsert,
-      skipDuplicates: true,
-    });
-    userSaved = await getDropdownOptionsByUserId(userId);
-  }
-
   return {
-    savedOptions: userSaved.filter(
-      (o) => !(o.field.toLowerCase() === "gender" && ["male", "female"].includes(String(o.value).trim().toLowerCase()))
-    ),
+    savedOptions: userSaved,
     parties: parties.map((p) => p.partyName).filter((p) => Boolean(p) && isNotDisabled("referenceparty", p)),
     distinctFromProducts: {
       categories: [...new Set(existingProducts.map((p) => p.category).filter((c) => Boolean(c) && isNotDisabled("category", c)))],
@@ -1579,7 +1552,7 @@ export const getDropdownOptionsService = async (userId) => {
         ...new Set(
           existingProducts
             .map((p) => p.gender)
-            .filter((g) => Boolean(g) && isNotDisabled("gender", g) && !["male", "female"].includes(g.toLowerCase()))
+            .filter((g) => Boolean(g) && isNotDisabled("gender", g))
         ),
       ],
       referenceParties: [...new Set(existingProducts.map((p) => p.referenceParty).filter((r) => Boolean(r) && isNotDisabled("referenceparty", r)))],
@@ -1603,10 +1576,12 @@ export const saveDropdownOptionService = async (userId, data) => {
   } else {
     targetField = normalizeFieldKey(rawField);
   }
-  if (targetField) {
-    await ensureFieldDefaultsInDb(userId, targetField);
-  }
-  return await upsertDropdownOption(userId, { ...data, field: targetField });
+  return await upsertDropdownOption(userId, {
+    ...data,
+    field: targetField,
+    respectDeleted: false,
+    emitSync: true,
+  });
 };
 
 

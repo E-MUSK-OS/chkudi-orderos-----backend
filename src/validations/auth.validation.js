@@ -37,6 +37,12 @@ export const loginSchema = z.object({
   email: z.string().email("Invalid email address"),
 
   password: z.string().min(8),
+
+  remember: z.boolean().optional().default(false),
+});
+
+export const stepUpSchema = z.object({
+  password: z.string().min(1, "Password is required"),
 });
 
 export const sendOtpSchema = z.object({

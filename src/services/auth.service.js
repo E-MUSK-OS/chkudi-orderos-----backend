@@ -28,6 +28,16 @@ import {
   findOtp,
   deleteOtp,
 } from "../repositories/otp.repository.js";
+import { DUMMY_BCRYPT_HASH } from "../utils/security.js";
+import { markSessionStepUp, revokeUserSession } from "../repositories/rememberMe.repository.js";
+import {
+  clearRememberMeCookie,
+  formatAuthUserResponse,
+  issueRememberMeTokenAndCookie,
+  issueSessionForUser,
+  revokeAllAuthForUserService,
+  revokeCurrentRememberMeForLogout,
+} from "./rememberMe.service.js";
 
 export const signupService = async ({
   fullName,
@@ -111,10 +121,11 @@ export const signupService = async ({
   };
 };
 
-export const loginService = async ({ email, password }) => {
+export const loginService = async ({ email, password, remember = false, req = null, res = null }) => {
   const user = await findUserByEmail(email);
 
   if (!user) {
+    await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
     throw new Error("Invalid email or password");
   }
 
@@ -124,87 +135,101 @@ export const loginService = async ({ email, password }) => {
     throw new Error("Invalid email or password");
   }
 
+  if (!user.isActive) {
+    throw new Error("Account is inactive");
+  }
+
   if (user.isLocked) {
     throw new Error("Your account has been locked by NetuTechno.");
   }
 
-  const payload = {
-    id: user.id,
-    email: user.email,
-    role: user.role,
-  };
-
-  const accessToken = generateAccessToken(payload);
-  const refreshToken = generateRefreshToken(payload);
-
   await deleteRefreshTokensByUserId(user.id);
 
-  const expiresAt = new Date();
-
-  expiresAt.setDate(expiresAt.getDate() + 7);
-
-  await createRefreshToken({
-    token: refreshToken,
-    userId: user.id,
-    expiresAt,
+  const { accessToken, refreshToken } = await issueSessionForUser({
+    user,
+    authMethod: "PASSWORD",
+    req,
   });
 
+  if (req && res) {
+    if (remember) {
+      await issueRememberMeTokenAndCookie({ user, req, res });
+    } else {
+      clearRememberMeCookie(req, res);
+    }
+  }
+
   return {
-    user: {
-      id: user.id,
-      fullName: user.fullName,
-      username: user.username,
-      email: user.email,
-      phone: user.phone || null,
-      avatar: user.avatar || null,
-      dob: user.dob || null,
-      gender: user.gender || null,
-      departments: user.departments || user.userMapping?.departments || [],
-      companies: user.companies || user.userMapping?.companies || [],
-      role: user.role,
-      rights: user.rights || null,
-      allowedPages:
-        user.allowedPages && user.allowedPages.length > 0
-          ? user.allowedPages
-          : user.userMapping?.allowedPages || [],
-      userMapping: user.userMapping
-        ? {
-            ...user.userMapping,
-            allowedPages:
-              user.allowedPages && user.allowedPages.length > 0
-                ? user.allowedPages
-                : user.userMapping?.allowedPages || [],
-            superAdmin:
-              user.userMapping.superAdmin ||
-              (user.userMapping.admin?.role === "SUPERADMIN" ? user.userMapping.admin : null),
-            admin:
-              user.role === "ADMIN" && user.userMapping.admin?.role === "SUPERADMIN"
-                ? null
-                : user.userMapping.admin,
-          }
-        : null,
-    },
+    user: formatAuthUserResponse(user),
     accessToken,
     refreshToken,
   };
 };
 
-export const logoutService = async (refreshToken) => {
-  if (!refreshToken) {
+export const logoutService = async (refreshToken, options = {}) => {
+  const { rawRememberCookie = null, sessionId = null, req = null, res = null } = options;
+
+  if (!refreshToken && !rawRememberCookie && !sessionId) {
     throw new Error("Refresh token is required");
   }
 
-  verifyRefreshToken(refreshToken);
-
-  const token = await findRefreshToken(refreshToken);
-
-  if (!token) {
-    throw new Error("Refresh token not found");
+  if (refreshToken) {
+    try {
+      verifyRefreshToken(refreshToken);
+    } catch {
+      // Allow logout to proceed so cookie/session revocation always completes
+    }
+    await deleteRefreshToken(refreshToken);
   }
 
-  await deleteRefreshToken(refreshToken);
+  if (sessionId) {
+    await revokeUserSession(sessionId);
+  }
+
+  if (req && res) {
+    await revokeCurrentRememberMeForLogout({
+      rawCookie: rawRememberCookie,
+      req,
+      res,
+    });
+  }
 
   return true;
+};
+
+export const stepUpAuthService = async ({ userId, sessionId, password, req }) => {
+  const user = await findUserProfileById(userId);
+  const fullUser = user ? await findUserByEmail(user.email) : null;
+  if (!fullUser || !fullUser.isActive || fullUser.isLocked) {
+    throw new Error("Account unavailable");
+  }
+
+  const isMatch = await bcrypt.compare(password, fullUser.password);
+  if (!isMatch) {
+    throw new Error("Incorrect password");
+  }
+
+  if (sessionId) {
+    await markSessionStepUp(sessionId, fullUser.id);
+    const payload = {
+      id: fullUser.id,
+      email: fullUser.email,
+      role: fullUser.role,
+      sid: sessionId,
+      authMethod: "PASSWORD",
+      tokenVersion: fullUser.tokenVersion ?? 1,
+    };
+    return {
+      accessToken: generateAccessToken(payload, { expiresIn: "1h" }),
+    };
+  }
+
+  const { accessToken } = await issueSessionForUser({
+    user: fullUser,
+    authMethod: "PASSWORD",
+    req,
+  });
+  return { accessToken };
 };
 
 export const refreshTokenService = async (refreshToken) => {
@@ -438,8 +463,8 @@ export const resetPasswordService = async ({ resetToken, newPassword }) => {
   // 5. Update Password
   await updateUserPassword(user.id, hashedPassword);
 
-  // 6. Logout All Devices
-  await deleteRefreshTokensByUserId(user.id);
+  // 6. Logout All Devices (revokes sessions, remember-me tokens, refresh tokens, increments tokenVersion)
+  await revokeAllAuthForUserService(user.id, "PASSWORD_RESET");
 
   return true;
 };

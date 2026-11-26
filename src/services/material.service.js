@@ -19,7 +19,7 @@ import { updateVariantsStatusByMaterial } from "../repositories/materialVariant.
 import { upsertAsinImport } from "../repositories/asinImport.repository.js";
 import prisma from "../config/prisma.js";
 import * as xlsx from "xlsx";
-import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb } from "./settingMasters.service.js";
+import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb, getDeletedDefaultsMap } from "./settingMasters.service.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 
 // ======================================================
@@ -487,11 +487,12 @@ export const autoPersistMaterialOptions = async (userId, data) => {
 };
 
 export const getDropdownOptionsService = async (userId) => {
-  const [userSaved, parties, existingMaterials, variantColorAttrs] = await Promise.all([
+  const [userSaved, deletedDefaultsMap, parties, existingMaterials, variantColorAttrs] = await Promise.all([
     getAllMasterDropdownOptionsService(userId).catch((err) => {
       console.error("Error fetching master dropdown options:", err);
       return [];
     }),
+    getDeletedDefaultsMap(userId).catch(() => new Map()),
     getPartiesByUserId(userId).catch((err) => {
       console.error("Error fetching parties:", err);
       return [];
@@ -547,11 +548,14 @@ export const getDropdownOptionsService = async (userId) => {
 
   const materialColors = (existingMaterials || []).flatMap((p) => p.colors || []).filter(Boolean);
 
-  // Build disabled lookup set to ensure deactivated options never leak through distinct lists
+  // Build disabled + deleted lookup sets so deleted/deactivated options never leak through distinct lists
   const disabledMap = new Map();
+  deletedDefaultsMap.forEach((delSet, nf) => {
+    disabledMap.set(nf, new Set(delSet));
+  });
   (userSaved || []).forEach((o) => {
     if (o.isActive === false || o.label === "__DELETED__") {
-      const f = o.field.toLowerCase();
+      const f = normalizeFieldKey(o.field);
       if (!disabledMap.has(f)) disabledMap.set(f, new Set());
       if (o.value) disabledMap.get(f).add(o.value.trim().toLowerCase());
       if (o.label && o.label !== "__DELETED__") disabledMap.get(f).add(o.label.trim().toLowerCase());
@@ -560,7 +564,7 @@ export const getDropdownOptionsService = async (userId) => {
 
   const cleanValues = (field, arr, ignoredList = []) => {
     const ignoredSet = new Set(ignoredList.map((s) => s.toLowerCase()));
-    const disabledSet = disabledMap.get(field.toLowerCase());
+    const disabledSet = disabledMap.get(normalizeFieldKey(field));
     return [
       ...new Set(
         arr
@@ -633,9 +637,11 @@ export const saveDropdownOptionService = async (userId, data) => {
   } else {
     targetField = normalizeFieldKey(rawField);
   }
-  if (targetField) {
-    await ensureFieldDefaultsInDb(userId, targetField);
-  }
-  return await upsertDropdownOption(userId, { ...data, field: targetField });
+  return await upsertDropdownOption(userId, {
+    ...data,
+    field: targetField,
+    respectDeleted: false,
+    emitSync: true,
+  });
 };
 

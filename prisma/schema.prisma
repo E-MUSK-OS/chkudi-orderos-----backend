@@ -26,6 +26,7 @@ model User {
   createdAt                 DateTime                  @default(now())
   updatedAt                 DateTime                  @updatedAt
   username                  String                    @unique
+  tokenVersion              Int                       @default(1)
   isActive                  Boolean                   @default(true)
   isVerified                Boolean                   @default(false)
   phone                     String?                   @db.VarChar(20)
@@ -99,9 +100,58 @@ model User {
   productAttributes         ProductAttribute[]
   productVariants           ProductVariant[]
   productVariantAttributes  ProductVariantAttribute[]
+  sessions                  UserSession[]
+  rememberMeTokens          RememberMeToken[]
 
   @@index([createdById])
   @@index([ownerId])
+}
+
+model UserSession {
+  id               String    @id @default(cuid())
+  userId           String
+  authMethod       String    @default("PASSWORD") // "PASSWORD" | "REMEMBER_ME" | "OAUTH"
+  stepUpVerifiedAt DateTime?
+  userAgentHash    String?   @db.VarChar(64)
+  ipTruncated      String?   @db.VarChar(45)
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+  lastActiveAt     DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+}
+
+model RememberMeToken {
+  id                    String    @id @default(cuid())
+  userId                String
+  selector              String    @unique @db.VarChar(64)
+  validatorHash         String    @db.VarChar(64)
+  familyId              String    @db.VarChar(64)
+  tokenVersion          Int       @default(1)
+  previousSelector      String?   @db.VarChar(64)
+  previousValidatorHash String?   @db.VarChar(64)
+  rotatedAt             DateTime?
+  deviceLabel           String?   @db.VarChar(120)
+  userAgent             String?   @db.VarChar(255)
+  userAgentHash         String?   @db.VarChar(64)
+  ipTruncated           String?   @db.VarChar(45)
+  createdAt             DateTime  @default(now())
+  lastUsedAt            DateTime  @default(now())
+  idleExpiresAt         DateTime
+  expiresAt             DateTime
+  revokedAt             DateTime?
+  revokeReason          String?   @db.VarChar(64)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([previousSelector])
+  @@index([expiresAt])
 }
 
 model AdminUserMapping {
