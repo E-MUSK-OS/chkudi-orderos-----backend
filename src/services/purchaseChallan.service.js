@@ -7,6 +7,7 @@ import {
   deletePurchaseChallanRepo,
   getNextPurchaseChallanNoRepo,
   searchProductSkusRepo,
+  findSupplierPendingOrdersRepo,
 } from "../repositories/purchaseChallan.repository.js";
 import { findPartyByIdRepo } from "../repositories/party.repository.js";
 
@@ -121,6 +122,10 @@ export const searchProductSkusService = async (userId, search) => {
   return await searchProductSkusRepo(userId, search);
 };
 
+export const getSupplierPendingOrdersService = async (userId, supplierId) => {
+  return await findSupplierPendingOrdersRepo(userId, supplierId);
+};
+
 // ==================================================================================
 // Excel Export Services
 // ==================================================================================
@@ -135,6 +140,7 @@ export const exportPurchaseChallansToExcel = async (userId, filters) => {
     { header: "No.", key: "no", width: 8 },
     { header: "Date", key: "date", width: 14 },
     { header: "Challan No", key: "challanNo", width: 16 },
+    { header: "Lot No", key: "lotNo", width: 16 },
     { header: "Party Challan No", key: "partyChallanNo", width: 18 },
     { header: "Party Name", key: "supplierName", width: 28 },
     { header: "Contact No", key: "contactNo", width: 16 },
@@ -164,10 +170,22 @@ export const exportPurchaseChallansToExcel = async (userId, filters) => {
       ).join(", ") ||
       "-";
 
+    const lotNoDisplay =
+      c.lotNo ||
+      Array.from(
+        new Set(
+          (c.items || [])
+            .map((it) => it.lotNo && it.lotNo.trim())
+            .filter(Boolean)
+        )
+      ).join(", ") ||
+      "-";
+
     worksheet.addRow({
       no: index + 1,
       date: formattedDate,
       challanNo: c.challanNo,
+      lotNo: lotNoDisplay,
       partyChallanNo,
       supplierName: c.supplierName,
       contactNo: c.contactNo || "-",
@@ -198,6 +216,7 @@ export const exportPurchaseSkuWiseToExcel = async (userId, filters) => {
     { header: "Supplier Name", key: "supplierName", width: 28 },
     { header: "Stock In Godown", key: "stockIn", width: 16 },
     { header: "Item No", key: "itemNo", width: 10 },
+    { header: "Lot No", key: "lotNo", width: 16 },
     { header: "Product SKU", key: "sku", width: 20 },
     { header: "Particulars Name", key: "name", width: 30 },
     { header: "Ordered Qty", key: "orderedQty", width: 14 },
@@ -222,6 +241,7 @@ export const exportPurchaseSkuWiseToExcel = async (userId, filters) => {
         supplierName: c.supplierName,
         stockIn: c.stockIn || "General",
         itemNo: item.itemNo,
+        lotNo: item.lotNo || c.lotNo || "-",
         sku: item.sku,
         name: item.name,
         orderedQty: item.orderedQty,

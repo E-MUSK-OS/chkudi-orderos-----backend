@@ -6,6 +6,7 @@ import {
   deletePurchaseChallanService,
   getNextPurchaseChallanNoService,
   searchProductSkusService,
+  getSupplierPendingOrdersService,
   exportPurchaseChallansToExcel,
   exportPurchaseSkuWiseToExcel,
   exportPurchaseBlankFormatExcel,
@@ -50,6 +51,7 @@ export const getAllPurchaseChallans = async (req, res, next) => {
       data: result.challans,
       meta: {
         total: result.total,
+        totalSumQty: result.totalSumQty ?? 0,
         page: result.page,
         limit: result.limit,
       },
@@ -104,6 +106,19 @@ export const searchProductSkus = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: skus,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getSupplierPendingOrders = async (req, res, next) => {
+  try {
+    const supplierId = req.params.supplierId || req.query.supplierId;
+    const orders = await getSupplierPendingOrdersService(req.user.id, supplierId);
+    return res.status(200).json({
+      success: true,
+      data: orders,
     });
   } catch (error) {
     next(error);

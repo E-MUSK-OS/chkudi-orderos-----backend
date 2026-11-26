@@ -5,6 +5,7 @@ import {
   findPurchaseInvoicesRepo,
   findPurchaseInvoiceByIdRepo,
   findPurchaseInvoiceByChallanIdRepo,
+  findSupplierPendingChallansRepo,
   updatePurchaseInvoiceRepo,
   deletePurchaseInvoiceRepo,
 } from "../repositories/purchaseInvoice.repository.js";
@@ -60,6 +61,10 @@ export const getPurchaseInvoiceByIdService = async (id, userId) => {
 
 export const getPurchaseInvoiceByChallanIdService = async (challanId, userId) => {
   return await findPurchaseInvoiceByChallanIdRepo(challanId, userId);
+};
+
+export const getSupplierPendingChallansService = async (userId, supplierId) => {
+  return await findSupplierPendingChallansRepo(userId, supplierId);
 };
 
 export const updatePurchaseInvoiceService = async (id, userId, data) => {

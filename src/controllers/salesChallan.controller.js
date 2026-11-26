@@ -6,6 +6,7 @@ import {
   deleteSalesChallanService,
   getNextChallanNoService,
   searchProductSkusService,
+  getPartyPendingOrdersService,
   exportChallansToExcel,
   exportSkuWiseToExcel,
   exportBlankFormatExcel,
@@ -52,6 +53,7 @@ export const getAllSalesChallans = async (req, res, next) => {
         total: result.total,
         page: result.page,
         limit: result.limit,
+        totalQuantity: result.totalQuantity,
       },
     });
   } catch (error) {
@@ -105,6 +107,19 @@ export const searchProductSkus = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: results,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getPartyPendingOrders = async (req, res, next) => {
+  try {
+    const partyId = req.params.partyId || req.query.partyId;
+    const orders = await getPartyPendingOrdersService(req.user.id, partyId);
+    return res.status(200).json({
+      success: true,
+      data: orders,
     });
   } catch (error) {
     next(error);

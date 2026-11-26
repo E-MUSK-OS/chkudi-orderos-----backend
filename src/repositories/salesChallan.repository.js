@@ -74,14 +74,18 @@ export const createSalesChallanRepo = async (userId, data, items) => {
       partyName: data.partyName,
       contactNo: data.contactNo || null,
       challanNo: data.challanNo,
-      challanRefNo: data.challanRefNo || null,
+      challanRefNo: data.challanRefNo || data.refParty || null,
+      refParty: data.refParty || data.challanRefNo || null,
       challanDate: data.challanDate ? new Date(data.challanDate) : new Date(),
       challanFor: data.challanFor || "Sales",
+      salesFor: data.salesFor || "Product",
       stockOutFrom: data.stockOutFrom || "General",
       consigneeName: data.consigneeName || "Not Applicable",
       deliveryBy: data.deliveryBy || "Buyer",
       preparedBy: data.preparedBy || null,
       deliveryTerms: data.deliveryTerms || null,
+      additionalExpense: Number(data.additionalExpense) || 0,
+      additionalExpenses: Array.isArray(data.additionalExpenses) ? data.additionalExpenses : [],
       totalQuantity,
       totalAmount,
       invoiceStatus: data.invoiceStatus || "Pending",
@@ -89,10 +93,15 @@ export const createSalesChallanRepo = async (userId, data, items) => {
         create: items.map((item, idx) => ({
           itemNo: item.itemNo || idx + 1,
           sku: item.sku,
-          name: item.name,
-          quantity: Number(item.quantity) || 1,
+          name: item.name || item.sku,
+          size: item.size || null,
+          soNo: item.soNo || null,
+          realStock: Number(item.realStock) || 0,
+          orderQty: Number(item.orderQty) || 0,
+          deliveredQty: Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 0,
+          quantity: Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 1,
           rate: Number(item.rate) || 0,
-          amount: (Number(item.quantity) || 1) * (Number(item.rate) || 0),
+          amount: (Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 0) * (Number(item.rate) || 0),
           dispatchDate: item.dispatchDate || null,
           subCn: item.subCn || null,
           remarks: item.remarks || null,
@@ -114,12 +123,17 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
     search,
     challanNo,
     challanRefNo,
+    refParty,
     partyName,
+    party,
+    contactNo,
     productSku,
     startDate,
     endDate,
+    date,
     invoiceStatus,
     challanFor,
+    salesFor,
     page = 1,
     limit = 50,
   } = filters;
@@ -151,8 +165,10 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
   };
 
   let challanDateFilter = undefined;
-  const parsedStart = parseFilterDate(startDate);
-  const parsedEnd = parseFilterDate(endDate);
+  const effectiveStart = startDate || date;
+  const effectiveEnd = endDate || date;
+  const parsedStart = parseFilterDate(effectiveStart);
+  const parsedEnd = parseFilterDate(effectiveEnd);
 
   if (parsedStart && parsedEnd) {
     const startOfDay = new Date(parsedStart);
@@ -166,7 +182,7 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
       lte: endOfDay,
     };
   } else if (parsedStart) {
-    // When only startDate is selected, filter for that entire calendar day
+    // When only startDate/date is selected, filter for that entire calendar day
     const startOfDay = new Date(parsedStart);
     startOfDay.setUTCHours(0, 0, 0, 0);
 
@@ -194,10 +210,12 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
     searchOrConditions.push(
       { challanNo: { contains: searchTrimmed, mode: "insensitive" } },
       { challanRefNo: { contains: searchTrimmed, mode: "insensitive" } },
+      { refParty: { contains: searchTrimmed, mode: "insensitive" } },
       { partyName: { contains: searchTrimmed, mode: "insensitive" } },
       { contactNo: { contains: searchTrimmed, mode: "insensitive" } },
       { preparedBy: { contains: searchTrimmed, mode: "insensitive" } },
       { challanFor: { contains: searchTrimmed, mode: "insensitive" } },
+      { salesFor: { contains: searchTrimmed, mode: "insensitive" } },
       { stockOutFrom: { contains: searchTrimmed, mode: "insensitive" } },
       { invoiceStatus: { contains: searchTrimmed, mode: "insensitive" } },
       { consigneeName: { contains: searchTrimmed, mode: "insensitive" } },
@@ -257,19 +275,35 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
     userId,
     ...(searchOrConditions.length > 0 ? { OR: searchOrConditions } : {}),
     ...(challanNo ? { challanNo: { contains: challanNo, mode: "insensitive" } } : {}),
-    ...(challanRefNo ? { challanRefNo: { contains: challanRefNo, mode: "insensitive" } } : {}),
-    ...(partyName ? { partyName: { contains: partyName, mode: "insensitive" } } : {}),
+    ...(refParty || challanRefNo
+      ? {
+          OR: [
+            { refParty: { contains: refParty || challanRefNo, mode: "insensitive" } },
+            { challanRefNo: { contains: refParty || challanRefNo, mode: "insensitive" } },
+          ],
+        }
+      : {}),
+    ...(partyName || party
+      ? {
+          OR: [
+            { partyName: { contains: partyName || party, mode: "insensitive" } },
+            { party: { partyName: { contains: partyName || party, mode: "insensitive" } } },
+          ],
+        }
+      : {}),
+    ...(contactNo ? { contactNo: { contains: contactNo, mode: "insensitive" } } : {}),
     ...(invoiceStatus && invoiceStatus !== "All"
       ? {
         invoiceStatus:
-          invoiceStatus === "Pending"
+          invoiceStatus === "Pending" || invoiceStatus === "Not Invoiced"
             ? { in: ["Pending", "Not Invoiced"] }
-            : invoiceStatus === "Complete"
+            : invoiceStatus === "Complete" || invoiceStatus === "Invoiced"
               ? { in: ["Complete", "Invoiced"] }
               : invoiceStatus,
       }
       : {}),
-    ...(challanFor && challanFor !== "All" ? { challanFor } : {}),
+    ...(challanFor && challanFor !== "All" ? { challanFor: { equals: challanFor, mode: "insensitive" } } : {}),
+    ...(salesFor && salesFor !== "All" ? { salesFor: { equals: salesFor, mode: "insensitive" } } : {}),
     ...(challanDateFilter ? { challanDate: challanDateFilter } : {}),
     ...(productSku
       ? {
@@ -284,7 +318,7 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
 
   const skip = (Number(page) - 1) * Number(limit);
 
-  const [challans, total] = await Promise.all([
+  const [challans, total, sumAgg] = await Promise.all([
     prisma.salesChallan.findMany({
       where,
       include: {
@@ -298,9 +332,21 @@ export const findSalesChallansRepo = async (userId, filters = {}) => {
       take: Number(limit),
     }),
     prisma.salesChallan.count({ where }),
+    prisma.salesChallan.aggregate({
+      where,
+      _sum: {
+        totalQuantity: true,
+      },
+    }),
   ]);
 
-  return { challans, total, page: Number(page), limit: Number(limit) };
+  return {
+    challans,
+    total,
+    totalQuantity: sumAgg?._sum?.totalQuantity || 0,
+    page: Number(page),
+    limit: Number(limit),
+  };
 };
 
 export const findSalesChallanByIdRepo = async (id, userId) => {
@@ -339,17 +385,22 @@ export const updateSalesChallanRepo = async (id, userId, data, items) => {
     return await tx.salesChallan.update({
       where: { id, userId },
       data: {
+        ...(data.challanNo !== undefined ? { challanNo: data.challanNo } : {}),
         ...(data.partyId !== undefined ? { partyId: data.partyId } : {}),
         ...(data.partyName !== undefined ? { partyName: data.partyName } : {}),
         ...(data.contactNo !== undefined ? { contactNo: data.contactNo } : {}),
         ...(data.challanRefNo !== undefined ? { challanRefNo: data.challanRefNo } : {}),
+        ...(data.refParty !== undefined ? { refParty: data.refParty } : {}),
         ...(data.challanDate ? { challanDate: new Date(data.challanDate) } : {}),
         ...(data.challanFor !== undefined ? { challanFor: data.challanFor } : {}),
+        ...(data.salesFor !== undefined ? { salesFor: data.salesFor } : {}),
         ...(data.stockOutFrom !== undefined ? { stockOutFrom: data.stockOutFrom } : {}),
         ...(data.consigneeName !== undefined ? { consigneeName: data.consigneeName } : {}),
         ...(data.deliveryBy !== undefined ? { deliveryBy: data.deliveryBy } : {}),
         ...(data.preparedBy !== undefined ? { preparedBy: data.preparedBy } : {}),
         ...(data.deliveryTerms !== undefined ? { deliveryTerms: data.deliveryTerms } : {}),
+        ...(data.additionalExpense !== undefined ? { additionalExpense: Number(data.additionalExpense) || 0 } : {}),
+        ...(data.additionalExpenses !== undefined ? { additionalExpenses: Array.isArray(data.additionalExpenses) ? data.additionalExpenses : [] } : {}),
         ...(data.invoiceStatus !== undefined ? { invoiceStatus: data.invoiceStatus } : {}),
         ...(totalQuantity !== undefined ? { totalQuantity } : {}),
         ...(totalAmount !== undefined ? { totalAmount } : {}),
@@ -359,10 +410,15 @@ export const updateSalesChallanRepo = async (id, userId, data, items) => {
               create: items.map((item, idx) => ({
                 itemNo: item.itemNo || idx + 1,
                 sku: item.sku,
-                name: item.name,
-                quantity: Number(item.quantity) || 1,
+                name: item.name || item.sku,
+                size: item.size || null,
+                soNo: item.soNo || null,
+                realStock: Number(item.realStock) || 0,
+                orderQty: Number(item.orderQty) || 0,
+                deliveredQty: Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 0,
+                quantity: Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 1,
                 rate: Number(item.rate) || 0,
-                amount: (Number(item.quantity) || 1) * (Number(item.rate) || 0),
+                amount: (Number(item.deliveredQty !== undefined ? item.deliveredQty : item.quantity) || 0) * (Number(item.rate) || 0),
                 dispatchDate: item.dispatchDate || null,
                 subCn: item.subCn || null,
                 remarks: item.remarks || null,
@@ -636,4 +692,67 @@ export const searchProductSkusRepo = async (userId, search = "") => {
   matched.sort((a, b) => a.sku.localeCompare(b.sku));
 
   return matched.slice(0, 60);
+};
+
+export const findPartyPendingOrdersRepo = async (userId, partyId) => {
+  if (!partyId) return [];
+
+  const party = await prisma.party.findFirst({
+    where: { id: partyId, userId },
+  });
+  if (!party) return [];
+
+  const partyName = party.partyName?.trim() || "";
+  const partyPhone = party.phone?.trim() || "";
+
+  // 1. Check Order table for any orders linked to this customer
+  const orders = await prisma.order.findMany({
+    where: {
+      userId,
+      OR: [
+        ...(partyName ? [{ customerName: { contains: partyName, mode: "insensitive" } }] : []),
+        ...(partyPhone ? [{ customerPhone: { contains: partyPhone } }] : []),
+      ],
+      status: { notIn: ["DELIVERED", "CANCELLED", "RETURNED"] },
+    },
+    include: {
+      items: true,
+    },
+    orderBy: { createdAt: "desc" },
+    take: 30,
+  });
+
+  const results = [];
+  let seq = 1;
+
+  for (const ord of orders) {
+    const totalQty = (ord.items || []).reduce((sum, it) => sum + (it.quantity || 1), 0);
+    const dateFormatted = ord.createdAt
+      ? `${String(ord.createdAt.getDate()).padStart(2, "0")}-${String(
+          ord.createdAt.getMonth() + 1
+        ).padStart(2, "0")}-${ord.createdAt.getFullYear()}`
+      : "";
+
+    results.push({
+      id: ord.id,
+      no: seq++,
+      orderNo: ord.orderNumber,
+      date: dateFormatted,
+      totalQty,
+      salesFor: ord.orderType || "Product",
+      items: (ord.items || []).map((it) => ({
+        sku: it.sku,
+        name: it.title || it.sku,
+        size: "M",
+        soNo: ord.orderNumber,
+        realStock: 0,
+        orderQty: it.quantity || 1,
+        deliveredQty: 0,
+        rate: it.price || 0,
+        amount: 0,
+      })),
+    });
+  }
+
+  return results;
 };

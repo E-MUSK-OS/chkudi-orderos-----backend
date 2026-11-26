@@ -68,16 +68,22 @@ export const createPurchaseInvoiceRepo = async (userId, data, items) => {
   const totalGst = Math.round((sgstAmount + cgstAmount + igstAmount) * 100) / 100;
   const amountAfterTax = Math.round((amountBeforeTax + totalGst) * 100) / 100;
 
+  const expense = Number(data.expenseOnPurchase) || Number(data.expenseOnSales) || 0;
+  const netBeforeRoundOff = Math.round((amountAfterTax + expense) * 100) / 100;
+
   const roundOff = typeof data.roundOff === "number"
     ? data.roundOff
     : (data.applyRoundOff === false
       ? 0
-      : Math.round((Math.round(amountAfterTax) - amountAfterTax) * 100) / 100);
+      : Math.round((Math.round(netBeforeRoundOff) - netBeforeRoundOff) * 100) / 100);
 
-  const netAmount = Math.round((amountAfterTax + roundOff) * 100) / 100;
+  const netAmount = typeof data.netAmount === "number" && data.netAmount > 0
+    ? data.netAmount
+    : Math.round((netBeforeRoundOff + roundOff) * 100) / 100;
 
   return await prisma.$transaction(async (tx) => {
-    const supplierId = data.supplierId || data.partyId || null;
+    const rawSupplierId = data.supplierId || data.partyId || null;
+    const supplierId = rawSupplierId && rawSupplierId !== "temp" ? rawSupplierId : null;
 
     const createdInvoice = await tx.purchaseInvoice.create({
       data: {
@@ -190,10 +196,14 @@ export const findPurchaseInvoicesRepo = async (userId, filters = {}) => {
     invoiceNo,
     challanNo,
     partyName,
+    party,
+    partyBillNo,
+    lotNo,
     startDate,
     endDate,
     status,
     productSku,
+    selectedSku,
     invoiceType,
     page = 1,
     limit = 50,
@@ -224,8 +234,43 @@ export const findPurchaseInvoicesRepo = async (userId, filters = {}) => {
     where.challanNo = { contains: challanNo.trim(), mode: "insensitive" };
   }
 
-  if (partyName && partyName.trim()) {
-    where.billingPartyName = { contains: partyName.trim(), mode: "insensitive" };
+  const effectiveParty = (party || partyName || "").trim();
+  if (effectiveParty) {
+    where.OR = [
+      ...(where.OR || []),
+      { billingPartyName: { contains: effectiveParty, mode: "insensitive" } },
+      { supplier: { partyName: { contains: effectiveParty, mode: "insensitive" } } },
+    ];
+  }
+
+  const effectiveBillNo = (partyBillNo || "").trim();
+  if (effectiveBillNo) {
+    where.OR = [
+      ...(where.OR || []),
+      { challanNo: { contains: effectiveBillNo, mode: "insensitive" } },
+      { challan: { partyChallanNo: { contains: effectiveBillNo, mode: "insensitive" } } },
+    ];
+  }
+
+  if (lotNo && lotNo.trim()) {
+    where.challan = {
+      ...where.challan,
+      items: {
+        some: {
+          lotNo: { contains: lotNo.trim(), mode: "insensitive" },
+        },
+      },
+    };
+  }
+
+  if (selectedSku && selectedSku !== "All" && selectedSku.trim()) {
+    where.items = {
+      ...where.items,
+      some: {
+        ...where.items?.some,
+        sku: { equals: selectedSku.trim(), mode: "insensitive" },
+      },
+    };
   }
 
   if (invoiceType && invoiceType !== "All") {
@@ -244,7 +289,9 @@ export const findPurchaseInvoicesRepo = async (userId, filters = {}) => {
 
   if (productSku && productSku.trim()) {
     where.items = {
+      ...where.items,
       some: {
+        ...where.items?.some,
         OR: [
           { sku: { contains: productSku.trim(), mode: "insensitive" } },
           { particular: { contains: productSku.trim(), mode: "insensitive" } },
@@ -341,7 +388,15 @@ export const findPurchaseInvoicesRepo = async (userId, filters = {}) => {
           select: { id: true, partyName: true, phone: true, city: true, state: true, gstin: true },
         },
         challan: {
-          select: { id: true, challanNo: true, challanDate: true, partyChallanNo: true },
+          select: {
+            id: true,
+            challanNo: true,
+            challanDate: true,
+            partyChallanNo: true,
+            items: {
+              select: { lotNo: true, sku: true },
+            },
+          },
         },
       },
       orderBy: { invoiceDate: "desc" },
@@ -410,13 +465,18 @@ export const updatePurchaseInvoiceRepo = async (id, userId, data, items) => {
   const totalGst = Math.round((sgstAmount + cgstAmount + igstAmount) * 100) / 100;
   const amountAfterTax = Math.round((amountBeforeTax + totalGst) * 100) / 100;
 
+  const expense = Number(data.expenseOnPurchase) || Number(data.expenseOnSales) || 0;
+  const netBeforeRoundOff = Math.round((amountAfterTax + expense) * 100) / 100;
+
   const roundOff = typeof data.roundOff === "number"
     ? data.roundOff
     : (data.applyRoundOff === false
       ? 0
-      : Math.round((Math.round(amountAfterTax) - amountAfterTax) * 100) / 100);
+      : Math.round((Math.round(netBeforeRoundOff) - netBeforeRoundOff) * 100) / 100);
 
-  const netAmount = Math.round((amountAfterTax + roundOff) * 100) / 100;
+  const netAmount = typeof data.netAmount === "number" && data.netAmount > 0
+    ? data.netAmount
+    : Math.round((netBeforeRoundOff + roundOff) * 100) / 100;
 
   return await prisma.$transaction(async (tx) => {
     // Delete existing items
@@ -428,6 +488,7 @@ export const updatePurchaseInvoiceRepo = async (id, userId, data, items) => {
       where: { id },
       data: {
         invoiceType: data.invoiceType || existing.invoiceType,
+        invoiceNo: data.invoiceNo !== undefined && data.invoiceNo ? data.invoiceNo : existing.invoiceNo,
         invoiceDate: data.invoiceDate ? parseDateOrFallback(data.invoiceDate, existing.invoiceDate) : existing.invoiceDate,
         challanNo: data.challanNo !== undefined ? data.challanNo : existing.challanNo,
         challanDate: data.challanDate !== undefined ? parseDateOrFallback(data.challanDate, null) : existing.challanDate,
@@ -546,4 +607,42 @@ export const deletePurchaseInvoiceRepo = async (id, userId) => {
 
     return deleted;
   });
+};
+
+export const findSupplierPendingChallansRepo = async (userId, supplierId) => {
+  if (!supplierId) return [];
+
+  const challans = await prisma.purchaseChallan.findMany({
+    where: {
+      userId,
+      supplierId,
+      invoiceStatus: { notIn: ["Invoiced", "Complete"] },
+    },
+    include: {
+      items: {
+        orderBy: { itemNo: "asc" },
+      },
+      supplier: true,
+    },
+    orderBy: { challanDate: "desc" },
+    take: 50,
+  });
+
+  return challans.map((ch, idx) => ({
+    id: ch.id,
+    no: idx + 1,
+    challanNo: ch.challanNo,
+    partyChallanNo: ch.partyChallanNo || "-",
+    challanDate: ch.challanDate ? ch.challanDate.toISOString().split("T")[0] : "-",
+    totalQuantity: ch.totalQuantity || ch.totalReceivedQty || 0,
+    items: (ch.items || []).map((it) => ({
+      sku: it.sku,
+      particular: it.name || it.sku,
+      size: it.size || "",
+      quantity: it.receivedQty || it.orderedQty || 1,
+      rate: it.rate || 0,
+      amount: it.amount || (it.receivedQty || 1) * (it.rate || 0),
+      lotNo: it.lotNo || "",
+    })),
+  }));
 };

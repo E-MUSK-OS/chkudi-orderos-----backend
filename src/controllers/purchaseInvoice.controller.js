@@ -4,6 +4,7 @@ import {
   getPurchaseInvoicesService,
   getPurchaseInvoiceByIdService,
   getPurchaseInvoiceByChallanIdService,
+  getSupplierPendingChallansService,
   updatePurchaseInvoiceService,
   deletePurchaseInvoiceService,
   exportPurchaseInvoiceDetailToExcel,
@@ -77,6 +78,19 @@ export const getPurchaseInvoiceByChallanId = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: invoice,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getSupplierPendingChallans = async (req, res, next) => {
+  try {
+    const { supplierId } = req.params;
+    const challans = await getSupplierPendingChallansService(req.user.id, supplierId);
+    return res.status(200).json({
+      success: true,
+      data: challans,
     });
   } catch (error) {
     next(error);

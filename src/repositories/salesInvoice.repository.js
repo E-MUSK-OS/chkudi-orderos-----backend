@@ -68,13 +68,18 @@ export const createSalesInvoiceRepo = async (userId, data, items) => {
   const totalGst = Math.round((sgstAmount + cgstAmount + igstAmount) * 100) / 100;
   const amountAfterTax = Math.round((amountBeforeTax + totalGst) * 100) / 100;
 
+  const expense = Number(data.expenseOnSales) || Number(data.expenseOnPurchase) || 0;
+  const netBeforeRoundOff = Math.round((amountAfterTax + expense) * 100) / 100;
+
   const roundOff = typeof data.roundOff === "number"
     ? data.roundOff
     : (data.applyRoundOff === false
       ? 0
-      : Math.round((Math.round(amountAfterTax) - amountAfterTax) * 100) / 100);
+      : Math.round((Math.round(netBeforeRoundOff) - netBeforeRoundOff) * 100) / 100);
 
-  const netAmount = Math.round((amountAfterTax + roundOff) * 100) / 100;
+  const netAmount = typeof data.netAmount === "number" && data.netAmount > 0
+    ? data.netAmount
+    : Math.round((netBeforeRoundOff + roundOff) * 100) / 100;
 
   return await prisma.$transaction(async (tx) => {
     const createdInvoice = await tx.salesInvoice.create({
@@ -441,13 +446,18 @@ export const updateSalesInvoiceRepo = async (id, userId, data, items) => {
   const totalGst = Math.round((sgstAmount + cgstAmount + igstAmount) * 100) / 100;
   const amountAfterTax = Math.round((amountBeforeTax + totalGst) * 100) / 100;
 
+  const expense = Number(data.expenseOnSales) || Number(data.expenseOnPurchase) || 0;
+  const netBeforeRoundOff = Math.round((amountAfterTax + expense) * 100) / 100;
+
   const roundOff = typeof data.roundOff === "number"
     ? data.roundOff
     : (data.applyRoundOff === false
       ? 0
-      : Math.round((Math.round(amountAfterTax) - amountAfterTax) * 100) / 100);
+      : Math.round((Math.round(netBeforeRoundOff) - netBeforeRoundOff) * 100) / 100);
 
-  const netAmount = Math.round((amountAfterTax + roundOff) * 100) / 100;
+  const netAmount = typeof data.netAmount === "number" && data.netAmount > 0
+    ? data.netAmount
+    : Math.round((netBeforeRoundOff + roundOff) * 100) / 100;
 
   return await prisma.$transaction(async (tx) => {
     // Delete existing items
@@ -459,6 +469,7 @@ export const updateSalesInvoiceRepo = async (id, userId, data, items) => {
       where: { id },
       data: {
         invoiceType: data.invoiceType || existing.invoiceType,
+        invoiceNo: data.invoiceNo !== undefined && data.invoiceNo ? data.invoiceNo : existing.invoiceNo,
         invoiceDate: data.invoiceDate ? parseDateOrFallback(data.invoiceDate, existing.invoiceDate) : existing.invoiceDate,
         challanNo: data.challanNo !== undefined ? data.challanNo : existing.challanNo,
         challanDate: data.challanDate !== undefined ? parseDateOrFallback(data.challanDate, null) : existing.challanDate,

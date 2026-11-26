@@ -8,6 +8,7 @@ import {
   deleteSalesChallan,
   getNextChallanNo,
   searchProductSkus,
+  getPartyPendingOrders,
   downloadChallansExcel,
   downloadSkuWiseExcel,
   downloadBlankFormatExcel,
@@ -17,6 +18,8 @@ const router = express.Router();
 
 router.get("/next-no", verifyJWT, getNextChallanNo);
 router.get("/search-skus", verifyJWT, searchProductSkus);
+router.get("/pending-orders", verifyJWT, getPartyPendingOrders);
+router.get("/parties/:partyId/pending-orders", verifyJWT, getPartyPendingOrders);
 router.get("/export/challans", verifyJWT, downloadChallansExcel);
 router.get("/export/sku-wise", verifyJWT, downloadSkuWiseExcel);
 router.get("/export/blank-format", verifyJWT, downloadBlankFormatExcel);

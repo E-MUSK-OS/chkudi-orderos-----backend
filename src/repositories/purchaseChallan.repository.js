@@ -80,6 +80,7 @@ export const createPurchaseChallanRepo = async (userId, data, items) => {
       partyChallanDate: data.partyChallanDate ? new Date(data.partyChallanDate) : null,
       challanFor: data.challanFor || "Purchase",
       stockIn: data.stockIn || "General",
+      lotNo: data.lotNo || null,
       courierPartner: data.courierPartner || null,
       lrNo: data.lrNo || null,
       receivedBy: data.receivedBy || "Ramesh",
@@ -88,13 +89,18 @@ export const createPurchaseChallanRepo = async (userId, data, items) => {
       totalOrderedQty,
       totalReceivedQty,
       totalAmount,
+      additionalExpense: data.additionalExpense !== undefined ? Number(data.additionalExpense) || 0 : 0,
+      additionalExpenses: Array.isArray(data.additionalExpenses) ? data.additionalExpenses : [],
       invoiceStatus: data.invoiceStatus || "Pending",
       items: {
         create: items.map((item, idx) => ({
           itemNo: item.itemNo || idx + 1,
           sku: item.sku,
+          lotNo: item.lotNo || null,
           name: item.name,
+          size: item.size || null,
           orderedQty: Number(item.orderedQty) || 0,
+          pendingQty: item.pendingQty !== undefined ? Number(item.pendingQty) || 0 : 0,
           receivedQty: Number(item.receivedQty) || 0,
           rate: Number(item.rate) || 0,
           amount: (Number(item.receivedQty) || 0) * (Number(item.rate) || 0),
@@ -121,7 +127,10 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
     challanNo,
     partyChallanNo,
     supplierName,
+    party,
+    lotNo,
     productSku,
+    selectedSku,
     startDate,
     endDate,
     invoiceStatus,
@@ -200,6 +209,7 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
       { partyChallanNo: { contains: searchTrimmed, mode: "insensitive" } },
       { supplierName: { contains: searchTrimmed, mode: "insensitive" } },
       { contactNo: { contains: searchTrimmed, mode: "insensitive" } },
+      { lotNo: { contains: searchTrimmed, mode: "insensitive" } },
       { preparedBy: { contains: searchTrimmed, mode: "insensitive" } },
       { checkedBy: { contains: searchTrimmed, mode: "insensitive" } },
       { receivedBy: { contains: searchTrimmed, mode: "insensitive" } },
@@ -223,6 +233,7 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
           some: {
             OR: [
               { sku: { contains: searchTrimmed, mode: "insensitive" } },
+              { lotNo: { contains: searchTrimmed, mode: "insensitive" } },
               { name: { contains: searchTrimmed, mode: "insensitive" } },
               { poNo: { contains: searchTrimmed, mode: "insensitive" } },
               { partyChallanNo: { contains: searchTrimmed, mode: "insensitive" } },
@@ -243,23 +254,40 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
     }
   }
 
+  const effectiveParty = (supplierName || party || "").trim();
+
   const where = {
     userId,
     ...(searchOrConditions.length > 0 ? { OR: searchOrConditions } : {}),
-    ...(challanNo ? { challanNo: { contains: challanNo, mode: "insensitive" } } : {}),
+    ...(challanNo ? { challanNo: { contains: challanNo.trim(), mode: "insensitive" } } : {}),
     ...(partyChallanNo
       ? {
           OR: [
-            { partyChallanNo: { contains: partyChallanNo, mode: "insensitive" } },
+            { partyChallanNo: { contains: partyChallanNo.trim(), mode: "insensitive" } },
             {
               items: {
-                some: { partyChallanNo: { contains: partyChallanNo, mode: "insensitive" } },
+                some: { partyChallanNo: { contains: partyChallanNo.trim(), mode: "insensitive" } },
               },
             },
           ],
         }
       : {}),
-    ...(supplierName ? { supplierName: { contains: supplierName, mode: "insensitive" } } : {}),
+    ...(effectiveParty
+      ? {
+          OR: [
+            { supplierName: { contains: effectiveParty, mode: "insensitive" } },
+            { supplier: { partyName: { contains: effectiveParty, mode: "insensitive" } } },
+          ],
+        }
+      : {}),
+    ...(lotNo
+      ? {
+          OR: [
+            { lotNo: { contains: lotNo.trim(), mode: "insensitive" } },
+            { items: { some: { lotNo: { contains: lotNo.trim(), mode: "insensitive" } } } },
+          ],
+        }
+      : {}),
     ...(invoiceStatus && invoiceStatus !== "All"
       ? {
           invoiceStatus:
@@ -273,11 +301,14 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
     ...(challanFor && challanFor !== "All" ? { challanFor } : {}),
     ...(stockIn && stockIn !== "All" ? { stockIn } : {}),
     ...(challanDateFilter ? { challanDate: challanDateFilter } : {}),
-    ...(productSku
+    ...((productSku || (selectedSku && selectedSku !== "All"))
       ? {
           items: {
             some: {
-              sku: { contains: productSku, mode: "insensitive" },
+              sku: {
+                contains: (productSku || selectedSku).trim(),
+                mode: "insensitive",
+              },
             },
           },
         }
@@ -286,7 +317,7 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
 
   const skip = (Number(page) - 1) * Number(limit);
 
-  const [challans, total] = await Promise.all([
+  const [challans, total, sumAggregate] = await Promise.all([
     prisma.purchaseChallan.findMany({
       where,
       include: {
@@ -300,9 +331,19 @@ export const findPurchaseChallansRepo = async (userId, filters = {}) => {
       take: Number(limit),
     }),
     prisma.purchaseChallan.count({ where }),
+    prisma.purchaseChallan.aggregate({
+      where,
+      _sum: { totalReceivedQty: true },
+    }),
   ]);
 
-  return { challans, total, page: Number(page), limit: Number(limit) };
+  return {
+    challans,
+    total,
+    totalSumQty: sumAggregate?._sum?.totalReceivedQty || 0,
+    page: Number(page),
+    limit: Number(limit),
+  };
 };
 
 export const findPurchaseChallanByIdRepo = async (id, userId) => {
@@ -344,6 +385,7 @@ export const updatePurchaseChallanRepo = async (id, userId, data, items) => {
     return await tx.purchaseChallan.update({
       where: { id, userId },
       data: {
+        ...(data.challanNo !== undefined ? { challanNo: data.challanNo } : {}),
         ...(data.supplierId !== undefined ? { supplierId: data.supplierId } : {}),
         ...(data.supplierName !== undefined ? { supplierName: data.supplierName } : {}),
         ...(data.contactNo !== undefined ? { contactNo: data.contactNo } : {}),
@@ -356,12 +398,19 @@ export const updatePurchaseChallanRepo = async (id, userId, data, items) => {
           : {}),
         ...(data.challanFor !== undefined ? { challanFor: data.challanFor } : {}),
         ...(data.stockIn !== undefined ? { stockIn: data.stockIn } : {}),
+        ...(data.lotNo !== undefined ? { lotNo: data.lotNo } : {}),
         ...(data.courierPartner !== undefined ? { courierPartner: data.courierPartner } : {}),
         ...(data.lrNo !== undefined ? { lrNo: data.lrNo } : {}),
         ...(data.receivedBy !== undefined ? { receivedBy: data.receivedBy } : {}),
         ...(data.checkedBy !== undefined ? { checkedBy: data.checkedBy } : {}),
         ...(data.preparedBy !== undefined ? { preparedBy: data.preparedBy } : {}),
         ...(data.invoiceStatus !== undefined ? { invoiceStatus: data.invoiceStatus } : {}),
+        ...(data.additionalExpense !== undefined
+          ? { additionalExpense: Number(data.additionalExpense) || 0 }
+          : {}),
+        ...(data.additionalExpenses !== undefined
+          ? { additionalExpenses: Array.isArray(data.additionalExpenses) ? data.additionalExpenses : [] }
+          : {}),
         ...(totalOrderedQty !== undefined ? { totalOrderedQty } : {}),
         ...(totalReceivedQty !== undefined ? { totalReceivedQty } : {}),
         ...(totalAmount !== undefined ? { totalAmount } : {}),
@@ -371,8 +420,11 @@ export const updatePurchaseChallanRepo = async (id, userId, data, items) => {
                 create: items.map((item, idx) => ({
                   itemNo: item.itemNo || idx + 1,
                   sku: item.sku,
+                  lotNo: item.lotNo || null,
                   name: item.name,
+                  size: item.size || null,
                   orderedQty: Number(item.orderedQty) || 0,
+                  pendingQty: item.pendingQty !== undefined ? Number(item.pendingQty) || 0 : 0,
                   receivedQty: Number(item.receivedQty) || 0,
                   rate: Number(item.rate) || 0,
                   amount: (Number(item.receivedQty) || 0) * (Number(item.rate) || 0),
@@ -641,4 +693,125 @@ export const searchProductSkusRepo = async (userId, search = "") => {
   }
 
   return results.slice(0, 25);
+};
+
+export const findSupplierPendingOrdersRepo = async (userId, supplierId) => {
+  if (!supplierId) return [];
+
+  // 1. Fetch party to get partyName
+  const party = await prisma.party.findFirst({
+    where: { id: supplierId, userId },
+  });
+
+  const partyName = party?.partyName?.trim() || "";
+
+  // 2. Fetch real PurchaseOrder records matching this user and supplier
+  const purchaseOrders = await prisma.purchaseOrder.findMany({
+    where: {
+      userId,
+      OR: [
+        { supplierId },
+        ...(partyName ? [{ supplierName: { contains: partyName, mode: "insensitive" } }] : []),
+      ],
+      status: { notIn: ["Received", "Cancelled"] },
+      totalPendingQty: { gt: 0 },
+    },
+    include: {
+      items: true,
+    },
+    orderBy: { orderDate: "desc" },
+    take: 30,
+  });
+
+  const results = [];
+  let seq = 1;
+
+  for (const po of purchaseOrders) {
+    if (po.items && po.items.length > 0) {
+      for (const it of po.items) {
+        if ((it.pendingQty || it.orderedQty) <= 0) continue;
+        results.push({
+          id: `${po.id}-${it.id}`,
+          no: seq++,
+          lotNo: it.lotNo || po.lotNo || null,
+          orderNo: po.orderNo,
+          poNo: po.orderNo,
+          totalQty: it.orderedQty || 0,
+          pendingQty: it.pendingQty !== undefined ? it.pendingQty : it.orderedQty,
+          sku: it.sku || "",
+          size: it.size || "",
+          rate: it.rate || 0,
+          detail: it.name || `Order: ${po.orderNo}`,
+        });
+      }
+    } else {
+      results.push({
+        id: po.id,
+        no: seq++,
+        lotNo: po.lotNo || null,
+        orderNo: po.orderNo,
+        poNo: po.orderNo,
+        totalQty: po.totalOrderedQty || 0,
+        pendingQty: po.totalPendingQty || po.totalOrderedQty || 0,
+        sku: "",
+        size: "",
+        rate: 0,
+        detail: `Order: ${po.orderNo}`,
+      });
+    }
+  }
+
+  // 3. Also fetch RequestedPOs matching this user and supplier
+  const requestedPOs = await prisma.requestedPO.findMany({
+    where: {
+      userId,
+      status: { in: ["Uploaded", "Pending", "Processed"] },
+      ...(partyName ? { storeName: { contains: partyName, mode: "insensitive" } } : {}),
+    },
+    take: 30,
+    orderBy: { createdAt: "desc" },
+  });
+
+  for (const po of requestedPOs) {
+    let itemsArr = [];
+    try {
+      itemsArr = typeof po.items === "string" ? JSON.parse(po.items) : (po.items || []);
+    } catch {
+      itemsArr = [];
+    }
+
+    if (itemsArr.length > 0) {
+      for (const it of itemsArr) {
+        results.push({
+          id: `${po.id}-${seq}`,
+          no: seq++,
+          lotNo: it.lotNo || it.lot_no || it.LotNo || null,
+          orderNo: po.poNumber,
+          poNo: po.poNumber,
+          totalQty: Number(it.quantity || it.orderedQty || it.qty) || 0,
+          pendingQty: Number(it.pendingQty || it.quantity || it.orderedQty || it.qty) || 0,
+          sku: it.sku || it.SKU || "",
+          size: it.size || it.Size || "",
+          rate: Number(it.rate || it.price) || 0,
+          detail: it.name || it.description || it.detail || "",
+        });
+      }
+    } else {
+      results.push({
+        id: po.id,
+        no: seq++,
+        lotNo: null,
+        orderNo: po.poNumber,
+        poNo: po.poNumber,
+        totalQty: po.totalQuantity || 0,
+        pendingQty: po.totalQuantity || 0,
+        sku: "",
+        size: "",
+        rate: 0,
+        detail: `PO: ${po.poNumber}`,
+      });
+    }
+  }
+
+  return results;
 };

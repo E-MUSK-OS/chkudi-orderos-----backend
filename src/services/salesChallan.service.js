@@ -7,6 +7,7 @@ import {
   deleteSalesChallanRepo,
   getNextChallanNoRepo,
   searchProductSkusRepo,
+  findPartyPendingOrdersRepo,
 } from "../repositories/salesChallan.repository.js";
 import { findPartyByIdRepo } from "../repositories/party.repository.js";
 
@@ -82,6 +83,10 @@ export const deleteSalesChallanService = async (id, userId) => {
 
 export const searchProductSkusService = async (userId, search) => {
   return await searchProductSkusRepo(userId, search);
+};
+
+export const getPartyPendingOrdersService = async (userId, partyId) => {
+  return await findPartyPendingOrdersRepo(userId, partyId);
 };
 
 // ==================================================================================
