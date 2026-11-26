@@ -11,7 +11,7 @@ export const DEFAULT_ENABLED_SECTIONS = [
   "order-process",
   "products-analytics",
   "transaction",
-  "offline-sales",
+  "sales",
   "purchase",
   "settings",
   "account",

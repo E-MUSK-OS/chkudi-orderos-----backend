@@ -23,7 +23,7 @@ const DEFAULT_CONFIGURATION = {
     "order-process",
     "products-analytics",
     "transaction",
-    "offline-sales",
+    "sales",
     "purchase",
     "settings",
     "account",

@@ -27,9 +27,9 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "order-process/flipkart/awb-scan": "order-process/flipkart/awb-scan",
   "products-analytics/amazon": "products-analytics/amazon",
   "transaction/sales/po-based": "transaction/sales/po-based",
-  "offline-sales/product-gallery": "offline-sales/product-gallery",
-  "offline-sales/sales-challan": "offline-sales/sales-challan",
-  "offline-sales/sales-invoice": "offline-sales/sales-invoice",
+  "sales/product-gallery": "sales/product-gallery",
+  "sales/sales-challan": "sales/sales-challan",
+  "sales/sales-invoice": "sales/sales-invoice",
   "purchase/finish-goods/challan": "purchase/finish-goods/challan",
   "purchase/finish-goods/invoice": "purchase/finish-goods/invoice",
   "settings/webstore": "settings/webstore",
@@ -63,7 +63,7 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   order_purchase_mat: "purchase/finish-goods/challan",
   challan_purchase_mat: "purchase/finish-goods/challan",
   invoice_purchase_mat: "purchase/finish-goods/invoice",
-  debit_note_mat: "offline-sales/sales-invoice",
+  debit_note_mat: "sales/sales-invoice",
   order_desk_purchase_mat: "purchase/finish-goods/challan",
 };
 

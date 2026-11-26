@@ -32,7 +32,7 @@ export const sendContactInquiry = async (req, res) => {
       <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; max-width: 600px; margin: 0 auto; background: #ffffff; border: 1px solid #E7E0D2; border-radius: 12px; overflow: hidden; box-shadow: 0 4px 12px rgba(0,0,0,0.05);">
         <div style="background: #080B11; padding: 24px; text-align: center;">
           <h1 style="color: #E8C170; font-size: 20px; margin: 0; text-transform: uppercase; letter-spacing: 2px;">
-            Chakudee OrderOS
+            NetuOrderOS
           </h1>
           <p style="color: #94a3b8; font-size: 12px; margin: 6px 0 0 0; text-transform: uppercase; letter-spacing: 1px;">
             New Website Contact Inquiry
@@ -60,7 +60,7 @@ export const sendContactInquiry = async (req, res) => {
             </tr>
           </table>
           <div style="margin-top: 24px; padding-top: 20px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #94a3b8; text-align: center;">
-            Sent automatically from Chakudee OrderOS Landing Page • ${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
+            Sent automatically from NetuOrderOS Landing Page • ${new Date().toLocaleString("en-IN", { timeZone: "Asia/Kolkata" })} IST
           </div>
         </div>
       </div>

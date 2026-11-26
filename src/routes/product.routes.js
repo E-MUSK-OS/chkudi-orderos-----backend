@@ -43,8 +43,8 @@ router.get(
   "/gallery",
   verifyJWT,
   requireAnyPermission([
-    ["offline-sales/product-gallery", "read"],
-    ["offline-sales/sales-challan", "read"],
+    ["sales/product-gallery", "read"],
+    ["sales/sales-challan", "read"],
     ["settings/manage-product", "read"],
   ]),
   getAllProducts
@@ -54,8 +54,8 @@ router.patch(
   "/revise-prices",
   verifyJWT,
   requireAnyPermission([
-    ["offline-sales/product-gallery", "update"],
-    ["offline-sales/sales-challan", "update"],
+    ["sales/product-gallery", "update"],
+    ["sales/sales-challan", "update"],
     ["settings/manage-product", "update"],
   ]),
   reviseProductPrices
@@ -71,7 +71,7 @@ router.post(
   requireAnyPermission([
     ["settings/manage-product", "update"],
     ["settings/manage-product", "create"],
-    ["offline-sales/product-gallery", "update"],
+    ["sales/product-gallery", "update"],
   ]),
   uploadImage.fields([
     { name: "image", maxCount: 10 },
@@ -88,7 +88,7 @@ router.post(
   verifyJWT,
   requireAnyPermission([
     ["settings/manage-product", "update"],
-    ["offline-sales/product-gallery", "update"],
+    ["sales/product-gallery", "update"],
   ]),
   reorderProductImages
 );
@@ -98,7 +98,7 @@ router.delete(
   requireAnyPermission([
     ["settings/manage-product", "delete"],
     ["settings/manage-product", "update"],
-    ["offline-sales/product-gallery", "update"],
+    ["sales/product-gallery", "update"],
   ]),
   deleteProductImage
 );

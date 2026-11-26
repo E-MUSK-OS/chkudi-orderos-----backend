@@ -119,14 +119,12 @@ export const syncProductInventoryService = async (
               reorderLevel: targetReorder,
             },
           });
-        } else {
+        } else if (customAlloc) {
           await tx.productInventory.update({
             where: { id: existing.id },
             data: {
-              reorderLevel: targetReorder,
-              ...(customAlloc || (product.openingStock !== null && product.openingStock !== undefined)
-                ? { availableStock: targetStock }
-                : {}),
+              reorderLevel: customAlloc.reorderLevel,
+              availableStock: customAlloc.openingStock,
             },
           });
         }

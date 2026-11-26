@@ -141,6 +141,17 @@ export const createProductSchema = z.object({
 
   attributes: z.array(productAttributeSchema).default([]),
 
+  warehouseStocks: z
+    .array(
+      z.object({
+        warehouseId: z.string().trim().min(1),
+        openingStock: z.number().int().min(0).optional().default(0),
+        reorderLevelStock: z.number().int().min(0).optional().default(0),
+        minimumStock: z.number().int().min(0).optional().default(0),
+      })
+    )
+    .optional(),
+
   isActive: z.boolean().optional(),
 });
 

@@ -1,3 +1,4 @@
+import path from "path";
 import {
   saveBatchService,
   getBatchHistoryService,
@@ -119,9 +120,14 @@ export const serveBatchFileController = async (req, res, next) => {
 
     const { filePath, fileName } = await getBatchFilePathService(userId, id, fileType);
 
+    const resolvedPath = path.resolve(filePath);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="${fileName}"`);
-    return res.sendFile(filePath);
+    return res.sendFile(resolvedPath, (err) => {
+      if (err && !res.headersSent) {
+        next(err);
+      }
+    });
   } catch (error) {
     next(error);
   }
