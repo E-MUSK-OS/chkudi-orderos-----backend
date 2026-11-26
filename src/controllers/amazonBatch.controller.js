@@ -1,3 +1,4 @@
+import fs from "fs";
 import path from "path";
 import {
   saveBatchService,
@@ -121,13 +122,24 @@ export const serveBatchFileController = async (req, res, next) => {
     const { filePath, fileName } = await getBatchFilePathService(userId, id, fileType);
 
     const resolvedPath = path.resolve(filePath);
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({
+        success: false,
+        message: `Requested file "${fileType}" not found on server.`,
+      });
+    }
+
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", `inline; filename="${fileName}"`);
-    return res.sendFile(resolvedPath, (err) => {
-      if (err && !res.headersSent) {
+    const stream = fs.createReadStream(resolvedPath);
+    stream.on("error", (err) => {
+      if (!res.headersSent) {
         next(err);
+      } else {
+        res.destroy(err);
       }
     });
+    return stream.pipe(res);
   } catch (error) {
     next(error);
   }
