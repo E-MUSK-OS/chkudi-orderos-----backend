@@ -609,14 +609,9 @@ export const updateProduct = async (id, data) => {
           usedComboIndices.add(cIdx);
 
           pass1Ops.push(async () => {
-            // Only update variantSku if masterSku actually changed AND won't collide
-            if (isMasterSkuChanged) {
-              let updatedSku = matched.variantSku;
-              if (updatedSku.startsWith(oldMasterSku)) {
-                updatedSku = `${newMasterSku}${updatedSku.slice(oldMasterSku.length)}`;
-              } else {
-                updatedSku = autoVariantSku;
-              }
+            // Update variantSku when masterSku or attribute values/count changed (excluding gender/marketplace)
+            if (isMasterSkuChanged || matched.variantSku.trim() !== autoVariantSku.trim()) {
+              let updatedSku = autoVariantSku;
 
               // Check if another variant already holds this updatedSku
               const isTaken = allVariants.some(
@@ -665,6 +660,24 @@ export const updateProduct = async (id, data) => {
                 );
               }
             }
+
+            const deleteAttrIds = existingAttrs
+              .filter(
+                (ea) =>
+                  !["gender", "marketplace"].includes(
+                    (ea.productAttribute?.attributeName || "").toLowerCase().trim()
+                  ) && !combo.some((ca) => ca.productAttributeId === ea.productAttributeId)
+              )
+              .map((ea) => ea.id);
+
+            if (deleteAttrIds.length > 0) {
+              attrOps.push(
+                tx.productVariantAttribute.deleteMany({
+                  where: { id: { in: deleteAttrIds } },
+                })
+              );
+            }
+
             if (attrOps.length > 0) {
               await Promise.all(attrOps);
             }
@@ -943,7 +956,10 @@ export const updateProduct = async (id, data) => {
             !validColors.includes(vColor)
           );
 
-          if (isSizeRemoved || isColorRemoved) {
+          // An attribute was deleted and this unmatched variant is an obsolete combination
+          const hadDeletedAttribute = deletedIds.length > 0;
+
+          if (isSizeRemoved || isColorRemoved || hadDeletedAttribute) {
             removedVariantIds.push(variant.id);
           } else if (isMasterSkuChanged) {
             // Unmatched custom variant whose size/color was NOT removed: update masterSku prefix if needed

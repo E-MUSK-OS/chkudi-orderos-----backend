@@ -316,6 +316,18 @@ export const updateMaterial = async (id, data) => {
       const existingIds = existingAttributes.map((item) => item.id);
       const incomingIds = attributes.filter((item) => item.id).map((item) => item.id);
 
+      if (Array.isArray(data.attributes)) {
+        const deleteAttrIds = existingIds.filter((eid) => !incomingIds.includes(eid));
+        if (deleteAttrIds.length > 0) {
+          await tx.materialAttribute.deleteMany({
+            where: {
+              id: { in: deleteAttrIds },
+              materialId: id,
+            },
+          });
+        }
+      }
+
       const attributesToUpdate = attributes.filter((a) => a.id);
       if (attributesToUpdate.length > 0) {
         await Promise.all(
@@ -343,6 +355,191 @@ export const updateMaterial = async (id, data) => {
           })),
           skipDuplicates: true,
         });
+      }
+
+      // Sync MaterialVariant SKUs from attributes (update existing in-place, create extras, remove deleted)
+      if (Array.isArray(data.attributes)) {
+        const allAttrs = await tx.materialAttribute.findMany({
+          where: { materialId: id },
+        });
+        const currentMat = await tx.material.findUnique({
+          where: { id },
+          select: {
+            masterSku: true,
+            asin: true,
+            rackAddress: true,
+            isActive: true,
+          },
+        });
+        const existingVariants = await tx.materialVariant.findMany({
+          where: { materialId: id },
+          select: { id: true, variantSku: true },
+        });
+        const existingSkuMap = new Map(
+          existingVariants.map((v) => [String(v.variantSku || "").trim().toLowerCase(), v])
+        );
+        const consumedVariantIds = new Set();
+
+        const parsedAttrs = attributes.map((attr) => {
+          const matched = allAttrs.find(
+            (ca) =>
+              ca.attributeName.toLowerCase() ===
+              String(attr.attributeName || "").trim().toLowerCase()
+          );
+          const raw = attr.attributeValue ? String(attr.attributeValue).trim() : "";
+          const parts = raw
+            ? raw
+                .split(",")
+                .map((s) => s.trim())
+                .filter((s) => s.length > 0)
+            : [];
+          return {
+            materialAttributeId: matched ? matched.id : null,
+            attributeName: attr.attributeName,
+            parts,
+          };
+        });
+
+        const combinations = generateCartesianCombinations(parsedAttrs);
+        if (combinations.length > 0 && currentMat) {
+          const masterLower = String(currentMat.masterSku || "").trim().toLowerCase();
+          const targetCombos = combinations.map((combo) => {
+            const skuParts = combo
+              .filter((va) => (va.attributeName || "").toLowerCase() !== "gender")
+              .map((va) => va.attributeValue)
+              .filter(Boolean);
+            const autoVariantSku =
+              skuParts.length > 0
+                ? `${currentMat.masterSku}-${skuParts.join("-")}`
+                : currentMat.masterSku;
+            return {
+              combo,
+              autoVariantSku,
+              lowerSku: autoVariantSku.toLowerCase(),
+            };
+          });
+
+          // Pass 1: Keep exact-SKU matches and ensure their attributes are up to date
+          const pendingCombos = [];
+          for (const item of targetCombos) {
+            const exact = existingSkuMap.get(item.lowerSku);
+            if (exact) {
+              consumedVariantIds.add(exact.id);
+              await tx.materialVariantAttribute.deleteMany({
+                where: { materialVariantId: exact.id },
+              });
+              await tx.materialVariantAttribute.createMany({
+                data: item.combo.map((va) => ({
+                  materialVariantId: exact.id,
+                  materialAttributeId: va.materialAttributeId,
+                  attributeValue: va.attributeValue,
+                })),
+              });
+            } else {
+              pendingCombos.push(item);
+            }
+          }
+
+          // Pass 2: Update existing unconsumed prefix/extension/base variants in-place
+          const remainingToCreate = [];
+          for (const item of pendingCombos) {
+            const candidates = existingVariants
+              .filter((v) => {
+                if (consumedVariantIds.has(v.id)) return false;
+                const oldLower = String(v.variantSku || "").trim().toLowerCase();
+                return (
+                  oldLower === masterLower ||
+                  item.lowerSku.startsWith(`${oldLower}-`) ||
+                  oldLower.startsWith(`${item.lowerSku}-`)
+                );
+              })
+              .sort(
+                (a, b) =>
+                  String(b.variantSku || "").length - String(a.variantSku || "").length
+              );
+
+            const reusable = candidates[0];
+            if (reusable) {
+              consumedVariantIds.add(reusable.id);
+              existingSkuMap.delete(String(reusable.variantSku || "").trim().toLowerCase());
+              existingSkuMap.set(item.lowerSku, { ...reusable, variantSku: item.autoVariantSku });
+
+              await tx.materialVariant.update({
+                where: { id: reusable.id },
+                data: { variantSku: item.autoVariantSku },
+              });
+              await tx.materialVariantAttribute.deleteMany({
+                where: { materialVariantId: reusable.id },
+              });
+              await tx.materialVariantAttribute.createMany({
+                data: item.combo.map((va) => ({
+                  materialVariantId: reusable.id,
+                  materialAttributeId: va.materialAttributeId,
+                  attributeValue: va.attributeValue,
+                })),
+              });
+            } else {
+              remainingToCreate.push(item);
+            }
+          }
+
+          // Pass 3: Create only genuinely new extra combinations
+          for (const item of remainingToCreate) {
+            if (existingSkuMap.has(item.lowerSku)) continue;
+            existingSkuMap.set(item.lowerSku, { id: "new", variantSku: item.autoVariantSku });
+
+            const variant = await tx.materialVariant.create({
+              data: {
+                materialId: id,
+                variantSku: item.autoVariantSku,
+                asin: currentMat.asin,
+                rackAddress: currentMat.rackAddress,
+                isActive: currentMat.isActive,
+              },
+            });
+
+            await tx.materialVariantAttribute.createMany({
+              data: item.combo.map((va) => ({
+                materialVariantId: variant.id,
+                materialAttributeId: va.materialAttributeId,
+                attributeValue: va.attributeValue,
+              })),
+            });
+          }
+
+          // Pass 4: Remove obsolete variants that are no longer in target combinations
+          const obsoleteIds = existingVariants
+            .filter((v) => !consumedVariantIds.has(v.id))
+            .map((v) => v.id);
+          if (obsoleteIds.length > 0) {
+            await tx.materialVariant.deleteMany({
+              where: { id: { in: obsoleteIds }, materialId: id },
+            });
+          }
+        } else if (combinations.length === 0 && currentMat && existingVariants.length > 0) {
+          // All attribute values were removed: keep/revert one base variant to masterSku and delete extras
+          const base =
+            existingVariants.find(
+              (v) =>
+                String(v.variantSku || "").trim().toLowerCase() ===
+                String(currentMat.masterSku || "").trim().toLowerCase()
+            ) || existingVariants[0];
+          await tx.materialVariant.update({
+            where: { id: base.id },
+            data: { variantSku: currentMat.masterSku },
+          });
+          await tx.materialVariantAttribute.deleteMany({
+            where: { materialVariantId: base.id },
+          });
+          const extraIds = existingVariants
+            .filter((v) => v.id !== base.id)
+            .map((v) => v.id);
+          if (extraIds.length > 0) {
+            await tx.materialVariant.deleteMany({
+              where: { id: { in: extraIds }, materialId: id },
+            });
+          }
+        }
       }
 
       return await tx.material.findUnique({
