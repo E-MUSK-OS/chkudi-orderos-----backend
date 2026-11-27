@@ -68,6 +68,8 @@ model User {
   purchaseOrders            PurchaseOrder[]
   materialPurchaseOrders    MaterialPurchaseOrder[]
   materialPurchaseChallans  MaterialPurchaseChallan[]
+  materialPurchaseInvoices  MaterialPurchaseInvoice[]
+  materialPurchaseDebitNotes MaterialPurchaseDebitNote[]
   refreshTokens             RefreshToken[]
   salesChallans             SalesChallan[]
   salesOrders               SalesOrder[]
@@ -108,6 +110,7 @@ model User {
   productVariantAttributes  ProductVariantAttribute[]
   sessions                  UserSession[]
   rememberMeTokens          RememberMeToken[]
+  materialOrderDeskLots     MaterialOrderDeskLot[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -1317,6 +1320,8 @@ model Party {
   purchaseOrders        PurchaseOrder[]
   materialPurchaseOrders MaterialPurchaseOrder[]
   materialPurchaseChallans MaterialPurchaseChallan[]
+  materialPurchaseInvoices MaterialPurchaseInvoice[]
+  materialPurchaseDebitNotes MaterialPurchaseDebitNote[]
 
   @@unique([userId, partyName])
   @@index([userId])
@@ -1337,6 +1342,10 @@ model SalesChallan {
   challanFor    String             @default("Sales")
   salesFor      String             @default("Product")
   stockOutFrom  String             @default("General")
+  companyId     String?
+  companyName   String?
+  branchId      String?
+  branchName    String?
   consigneeName String?            @default("Not Applicable")
   deliveryBy    String?            @default("Buyer")
   preparedBy        String?
@@ -1554,6 +1563,204 @@ model MaterialPurchaseChallanItem {
   @@index([sku])
 }
 
+model MaterialPurchaseInvoice {
+  id                  String                        @id @default(cuid())
+  userId              String
+  supplierId          String?
+  supplierName        String
+  contactNo           String?
+  invoiceNo           String
+  invoiceDate         DateTime                      @default(now())
+  invoiceType         String                        @default("Tax Invoice")
+  partyBillNo         String?
+  partyChallanNo      String?
+  challanIds          Json?                         @default("[]")
+  brokerName          String?
+  consigneeName       String?
+  preparedBy          String?
+  remarks             String?
+  totalQty            Float                         @default(0)
+  grossAmount         Float                         @default(0.0)
+  discountAmount      Float                         @default(0.0)
+  beforeTaxAmount     Float                         @default(0.0)
+  sgstAmount          Float                         @default(0.0)
+  cgstAmount          Float                         @default(0.0)
+  igstAmount          Float                         @default(0.0)
+  afterTaxAmount      Float                         @default(0.0)
+  tdsPercent          Float                         @default(0.0)
+  tdsAmount           Float                         @default(0.0)
+  tcsPercent          Float                         @default(0.0)
+  tcsAmount           Float                         @default(0.0)
+  otherExpense        Float                         @default(0.0)
+  otherExpenses       Json?                         @default("[]")
+  roundOff            Float                         @default(0.0)
+  roundOffValue       Float                         @default(0.0)
+  netAmount           Float                         @default(0.0)
+  debitNoteAmount     Float                         @default(0.0)
+  discDebitNoteAmount Float                         @default(0.0)
+  paidAmount          Float                         @default(0.0)
+  balanceAmount       Float                         @default(0.0)
+  paymentStatus       String                        @default("Due")
+  dnStatus            String                        @default("Pending")
+  createdAt           DateTime                      @default(now())
+  updatedAt           DateTime                      @updatedAt
+  user                User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  supplier            Party?                        @relation(fields: [supplierId], references: [id])
+  items               MaterialPurchaseInvoiceItem[]
+
+  @@unique([userId, invoiceNo])
+  @@index([userId])
+  @@index([invoiceNo])
+  @@index([invoiceDate])
+  @@index([invoiceType])
+}
+
+model MaterialPurchaseInvoiceItem {
+  id            String                  @id @default(cuid())
+  invoiceId     String
+  itemNo        Int                     @default(1)
+  challanId     String?
+  challanNo     String?
+  materialId    String?
+  sku           String
+  partySku      String?
+  hsnCode       String?
+  qty           Float                   @default(0)
+  unit          String?                 @default("Pcs")
+  rate          Float                   @default(0.0)
+  amount        Float                   @default(0.0)
+  discPercent   Float                   @default(0.0)
+  discAmount    Float                   @default(0.0)
+  taxableAmount Float                   @default(0.0)
+  sgstPercent   Float                   @default(0.0)
+  sgstAmount    Float                   @default(0.0)
+  cgstPercent   Float                   @default(0.0)
+  cgstAmount    Float                   @default(0.0)
+  igstPercent   Float                   @default(0.0)
+  igstAmount    Float                   @default(0.0)
+  netAmount     Float                   @default(0.0)
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  invoice       MaterialPurchaseInvoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@index([sku])
+}
+
+model MaterialPurchaseDebitNote {
+  id              String                          @id @default(cuid())
+  userId          String
+  supplierId      String?
+  supplierName    String
+  contactNo       String?
+  debitNoteNo     String
+  debitNoteDate   DateTime                        @default(now())
+  debitNoteType   String                          @default("Return")
+  invoiceType     String                          @default("URD Tax Invoice")
+  partyBillNo     String?
+  preparedBy      String?
+  remarks         String?
+  totalQty        Float                           @default(0)
+  grossAmount     Float                           @default(0.0)
+  discountAmount  Float                           @default(0.0)
+  beforeTaxAmount Float                           @default(0.0)
+  sgstAmount      Float                           @default(0.0)
+  cgstAmount      Float                           @default(0.0)
+  igstAmount      Float                           @default(0.0)
+  afterTaxAmount  Float                           @default(0.0)
+  tdsPercent      Float                           @default(0.0)
+  tdsAmount       Float                           @default(0.0)
+  tcsPercent      Float                           @default(0.0)
+  tcsAmount       Float                           @default(0.0)
+  otherExpense    Float                           @default(0.0)
+  otherExpenses   Json?                           @default("[]")
+  roundOff        Float                           @default(0.0)
+  roundOffValue   Float                           @default(0.0)
+  netAmount       Float                           @default(0.0)
+  createdAt       DateTime                        @default(now())
+  updatedAt       DateTime                        @updatedAt
+  user            User                            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  supplier        Party?                          @relation(fields: [supplierId], references: [id])
+  items           MaterialPurchaseDebitNoteItem[]
+
+  @@unique([userId, debitNoteNo])
+  @@index([userId])
+  @@index([debitNoteNo])
+  @@index([debitNoteDate])
+  @@index([debitNoteType])
+}
+
+model MaterialPurchaseDebitNoteItem {
+  id            String                    @id @default(cuid())
+  debitNoteId   String
+  itemNo        Int                       @default(1)
+  materialId    String?
+  sku           String
+  hsnCode       String?
+  refInvoiceId  String?
+  refInvoiceNo  String?
+  qty           Float                     @default(0)
+  unit          String?                   @default("Pcs")
+  rate          Float                     @default(0.0)
+  amount        Float                     @default(0.0)
+  discPercent   Float                     @default(0.0)
+  discAmount    Float                     @default(0.0)
+  taxableAmount Float                     @default(0.0)
+  sgstPercent   Float                     @default(0.0)
+  sgstAmount    Float                     @default(0.0)
+  cgstPercent   Float                     @default(0.0)
+  cgstAmount    Float                     @default(0.0)
+  igstPercent   Float                     @default(0.0)
+  igstAmount    Float                     @default(0.0)
+  netAmount     Float                     @default(0.0)
+  rollDetails   Json?                     @default("[]")
+  createdAt     DateTime                  @default(now())
+  updatedAt     DateTime                  @updatedAt
+  debitNote     MaterialPurchaseDebitNote @relation(fields: [debitNoteId], references: [id], onDelete: Cascade)
+
+  @@index([debitNoteId])
+  @@index([sku])
+}
+
+model MaterialOrderDeskLot {
+  id           String                        @id @default(cuid())
+  userId       String
+  lotNo        String
+  masterSku    String
+  productSku   String
+  quantity     Float                         @default(0)
+  status       String                        @default("Pending")
+  isSelected   Boolean                       @default(true)
+  createdAt    DateTime                      @default(now())
+  updatedAt    DateTime                      @updatedAt
+  user         User                          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  requirements MaterialOrderDeskRequirement[]
+
+  @@unique([userId, lotNo])
+  @@index([userId])
+  @@index([masterSku])
+  @@index([productSku])
+  @@index([status])
+}
+
+model MaterialOrderDeskRequirement {
+  id          String               @id @default(cuid())
+  lotId       String
+  materialId  String?
+  sku         String
+  category    String               @default("Fabric")
+  unit        String?              @default("MTR")
+  requiredQty Float                @default(0)
+  issueQty    Float                @default(0)
+  createdAt   DateTime             @default(now())
+  updatedAt   DateTime             @updatedAt
+  lot         MaterialOrderDeskLot @relation(fields: [lotId], references: [id], onDelete: Cascade)
+
+  @@index([lotId])
+  @@index([sku])
+  @@index([category])
+}
+
 model PurchaseChallan {
   id               String                @id @default(cuid())
   userId           String
@@ -1566,6 +1773,10 @@ model PurchaseChallan {
   partyChallanDate DateTime?
   challanFor       String                @default("Purchase")
   stockIn          String                @default("General")
+  companyId        String?
+  companyName      String?
+  branchId         String?
+  branchName       String?
   lotNo            String?
   courierPartner   String?
   lrNo             String?
@@ -1899,6 +2110,10 @@ model SalesInvoice {
   invoiceDate       DateTime           @default(now())
   challanNo         String?
   challanDate       DateTime?
+  companyId         String?
+  companyName       String?
+  branchId          String?
+  branchName        String?
   partyGstn         String?
   stateCode         String?
   brokerName        String?
@@ -1995,6 +2210,10 @@ model PurchaseInvoice {
   invoiceDate       DateTime              @default(now())
   challanNo         String?
   challanDate       DateTime?
+  companyId         String?
+  companyName       String?
+  branchId          String?
+  branchName        String?
   partyGstn         String?
   stateCode         String?
   brokerName        String?
