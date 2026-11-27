@@ -414,12 +414,14 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
     const asin = dbItem.asin || dbItem.fsnCode || dbItem.fsn || dbItem.product?.asin || dbItem.product?.fsn || "";
     const fsn = dbItem.fsn || dbItem.asin || dbItem.fsnCode || dbItem.product?.fsn || dbItem.product?.asin || "";
     const rackAddress = dbItem.rackAddress || dbItem.product?.rackAddress || "";
+    const generateBarcode = dbItem.generateBarcode || dbItem.product?.generateBarcode || "";
 
     resolvedMap.set(lower, {
       sku: labelSku, // Keep original shipping label SKU casing
       asin,
       fsn,
       rackAddress,
+      generateBarcode,
     });
   };
 
@@ -472,7 +474,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
             { asin: { in: unresolved, mode: "insensitive" } },
           ],
         },
-        select: { asin: true, sku: true, rackAddress: true },
+        select: { asin: true, sku: true, rackAddress: true, generateBarcode: true },
       });
       exactAsin.forEach((item) => {
         const itemSkuLower = (item.sku || "").trim().toLowerCase();
@@ -500,7 +502,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
             { asin: { in: unresolved, mode: "insensitive" } },
           ],
         },
-        select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true },
+        select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true, generateBarcode: true },
       });
       exactProduct.forEach((item) => {
         const pSkuLower = (item.sku || "").trim().toLowerCase();
@@ -538,7 +540,8 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
           asin: true,
           fsnCode: true,
           rackAddress: true,
-          product: { select: { asin: true, fsn: true, rackAddress: true } },
+          generateBarcode: true,
+          product: { select: { asin: true, fsn: true, rackAddress: true, generateBarcode: true } },
         },
       });
       exactVariant.forEach((item) => {
@@ -593,7 +596,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
     try {
       const dbPrefixAsin = await prisma.asinImport.findMany({
         where: { userId: { in: userIds }, OR: dbPrefixConditions },
-        select: { asin: true, sku: true, rackAddress: true },
+        select: { asin: true, sku: true, rackAddress: true, generateBarcode: true },
       });
       dbPrefixAsin.forEach((item) => {
         const dbLower = (item.sku || "").trim().toLowerCase();
@@ -615,7 +618,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
       try {
         const dbPrefixProd = await prisma.product.findMany({
           where: { userId: { in: userIds }, OR: dbPrefixProdConditions },
-          select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true },
+          select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true, generateBarcode: true },
         });
         dbPrefixProd.forEach((item) => {
           const pSkuLower = (item.sku || "").trim().toLowerCase();
@@ -650,7 +653,8 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
             asin: true,
             fsnCode: true,
             rackAddress: true,
-            product: { select: { asin: true, fsn: true, rackAddress: true } },
+            generateBarcode: true,
+            product: { select: { asin: true, fsn: true, rackAddress: true, generateBarcode: true } },
           },
         });
         dbPrefixVar.forEach((item) => {
@@ -705,7 +709,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
               { asin: { in: searchCandidates, mode: "insensitive" } },
             ],
           },
-          select: { asin: true, sku: true, rackAddress: true },
+          select: { asin: true, sku: true, rackAddress: true, generateBarcode: true },
         });
         labelPrefixAsin.forEach((item) => {
           const dbLower = (item.sku || "").trim().toLowerCase();
@@ -729,7 +733,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
                 { masterSku: { in: searchCandidates, mode: "insensitive" } },
               ],
             },
-            select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true },
+            select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true, generateBarcode: true },
           });
           labelPrefixProd.forEach((item) => {
             const pLower = (item.sku || item.masterSku || "").trim().toLowerCase();
@@ -760,7 +764,8 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
               asin: true,
               fsnCode: true,
               rackAddress: true,
-              product: { select: { asin: true, fsn: true, rackAddress: true } },
+              generateBarcode: true,
+              product: { select: { asin: true, fsn: true, rackAddress: true, generateBarcode: true } },
             },
           });
           labelPrefixVar.forEach((item) => {
@@ -839,7 +844,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
       try {
         const tailAsin = await prisma.asinImport.findMany({
           where: { userId: { in: userIds }, OR: tailConditions },
-          select: { asin: true, sku: true, rackAddress: true },
+          select: { asin: true, sku: true, rackAddress: true, generateBarcode: true },
         });
         tailAsin.forEach((item) => {
           const dbTail = extractCoreTail(item.sku);
@@ -857,7 +862,7 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
         try {
           const tailProd = await prisma.product.findMany({
             where: { userId: { in: userIds }, OR: tailProdConditions },
-            select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true },
+            select: { sku: true, masterSku: true, asin: true, fsn: true, rackAddress: true, generateBarcode: true },
           });
           tailProd.forEach((item) => {
             const dbTail = extractCoreTail(item.sku) || extractCoreTail(item.masterSku);
@@ -882,7 +887,8 @@ export const resolveSkusAcrossTables = async (userIds, skus = []) => {
               asin: true,
               fsnCode: true,
               rackAddress: true,
-              product: { select: { asin: true, fsn: true, rackAddress: true } },
+              generateBarcode: true,
+              product: { select: { asin: true, fsn: true, rackAddress: true, generateBarcode: true } },
             },
           });
           tailVar.forEach((item) => {

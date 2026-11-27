@@ -372,7 +372,22 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
   ledgergroup: {
     label: "Ledger Group",
-    defaults: ["Sundry Debtors", "Sundry Creditors", "Direct Expenses", "Indirect Expenses", "Sales Accounts"],
+    defaults: [
+      "Other Material",
+      "Other Material URD",
+      "Courier Exp",
+      "Milgin",
+      "Office Exp",
+      "Petrol-Diesel Exp.",
+      "Rent Exp",
+      "Repair And Maitenance Exp",
+      "Salary Exp",
+      "Sundry Debtors",
+      "Sundry Creditors",
+      "Direct Expenses",
+      "Indirect Expenses",
+      "Sales Accounts",
+    ],
   },
   balancetype: {
     label: "Balance Type",
@@ -1176,6 +1191,12 @@ export const cascadeUpdateRecords = async (userId, normField, oldValue, newValue
         await prisma.material.updateMany({
           where: { userId, forUse: { equals: oldVal, mode: "insensitive" } },
           data: { forUse: newVal },
+        });
+        break;
+      case "ledgergroup":
+        await prisma.material.updateMany({
+          where: { userId, ledgerGroup: { equals: oldVal, mode: "insensitive" } },
+          data: { ledgerGroup: newVal },
         });
         break;
       case "color": {
