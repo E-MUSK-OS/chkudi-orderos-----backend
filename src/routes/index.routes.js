@@ -56,6 +56,7 @@ import amazonRoutes from "../modules/amazon/index.js";
 import bankVoucherRoutes from "./bankVoucher.routes.js";
 import journalVoucherRoutes from "./journalVoucher.routes.js";
 import cashVoucherRoutes from "./cashVoucher.routes.js";
+import reportRoutes from "./report.routes.js";
 
 const router = Router();
 
@@ -122,5 +123,6 @@ router.use("/amazon", amazonRoutes);
 router.use("/bank-vouchers", bankVoucherRoutes);
 router.use("/journal-vouchers", journalVoucherRoutes);
 router.use("/cash-vouchers", cashVoucherRoutes);
+router.use("/reports", reportRoutes);
 
 export default router;
