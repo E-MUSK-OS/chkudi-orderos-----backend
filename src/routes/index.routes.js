@@ -53,6 +53,9 @@ import requestedPoRoutes from "./requestedPo.routes.js";
 import settingMastersRoutes from "./settingMasters.routes.js";
 import contactRoutes from "./contact.routes.js";
 import amazonRoutes from "../modules/amazon/index.js";
+import bankVoucherRoutes from "./bankVoucher.routes.js";
+import journalVoucherRoutes from "./journalVoucher.routes.js";
+import cashVoucherRoutes from "./cashVoucher.routes.js";
 
 const router = Router();
 
@@ -116,5 +119,8 @@ router.use("/requested-pos", requestedPoRoutes);
 router.use("/setting-masters", settingMastersRoutes);
 router.use("/contact", contactRoutes);
 router.use("/amazon", amazonRoutes);
+router.use("/bank-vouchers", bankVoucherRoutes);
+router.use("/journal-vouchers", journalVoucherRoutes);
+router.use("/cash-vouchers", cashVoucherRoutes);
 
 export default router;

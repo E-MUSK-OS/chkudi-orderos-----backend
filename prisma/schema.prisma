@@ -111,6 +111,9 @@ model User {
   sessions                  UserSession[]
   rememberMeTokens          RememberMeToken[]
   materialOrderDeskLots     MaterialOrderDeskLot[]
+  bankVouchers              BankVoucher[]
+  journalVouchers           JournalVoucher[]
+  cashVouchers              CashVoucher[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -1322,6 +1325,10 @@ model Party {
   materialPurchaseChallans MaterialPurchaseChallan[]
   materialPurchaseInvoices MaterialPurchaseInvoice[]
   materialPurchaseDebitNotes MaterialPurchaseDebitNote[]
+  bankVouchers             BankVoucher[]
+  journalCreditVouchers    JournalVoucher[] @relation("JournalCreditParty")
+  journalDebitVouchers     JournalVoucher[] @relation("JournalDebitParty")
+  cashVouchers             CashVoucher[]
 
   @@unique([userId, partyName])
   @@index([userId])
@@ -2805,4 +2812,116 @@ model AmazonNotificationSubscription {
   @@index([userId])
   @@index([marketplaceAccountId])
   @@map("amazon_notification_subscriptions")
+}
+
+// ==================================================================================
+// ============================== BANK VOUCHER MODEL ================================
+// ==================================================================================
+
+model BankVoucher {
+  id                   String    @id @default(cuid())
+  userId               String
+  entryType            String    // "Payment" | "Receipt"
+  voucherNo            Int
+  date                 DateTime
+  bankBookId           String?
+  bankBookName         String
+  partyId              String?
+  partyName            String
+  accountCode          String?
+  outstandingBalance   Float     @default(0)
+  address              String?
+  groupName            String?
+  refNo                String?
+  narration            String?
+  amount               Float     @default(0)
+  openingPayment       Float     @default(0)
+  transactionType      String?   // "Cheque" | "NEFT" | "RTGS" | "IMPS" | "UPI" | "Card" | "Online Transfer"
+  transactionNo        String?
+  transactionDate      DateTime?
+  bankName             String?
+  beneficiary          String?
+  expenseOnTransaction Float     @default(0)
+  preparedBy           String?
+  salaryReportBatchId  String?
+  isDeleted            Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  party                Party?    @relation(fields: [partyId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isDeleted])
+  @@index([userId, date])
+  @@index([userId, entryType])
+  @@index([userId, partyId])
+  @@index([userId, bankBookName])
+}
+
+// ==================================================================================
+// ============================= JOURNAL VOUCHER MODEL ==============================
+// ==================================================================================
+
+model JournalVoucher {
+  id                String   @id @default(cuid())
+  userId            String
+  voucherNo         Int
+  date              DateTime
+  creditAccountId   String?
+  creditAccountName String
+  debitAccountId    String?
+  debitAccountName  String
+  amount            Float    @default(0)
+  narration         String?
+  refNo             String?
+  preparedBy        String?
+  isDeleted         Boolean  @default(false)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  creditAccount     Party?   @relation("JournalCreditParty", fields: [creditAccountId], references: [id], onDelete: SetNull)
+  debitAccount      Party?   @relation("JournalDebitParty", fields: [debitAccountId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isDeleted])
+  @@index([userId, date])
+  @@index([userId, creditAccountId])
+  @@index([userId, debitAccountId])
+}
+
+// ==================================================================================
+// =============================== CASH VOUCHER MODEL ===============================
+// ==================================================================================
+
+model CashVoucher {
+  id                 String   @id @default(cuid())
+  userId             String
+  entryType          String   // "Payment" | "Advanced Payment" | "Receipt" | "Advance Receipt"
+  voucherNo          Int
+  date               DateTime
+  cashBookId         String?
+  cashBookName       String
+  partyId            String?
+  partyName          String
+  accountCode        String?
+  outstandingBalance Float    @default(0)
+  address            String?
+  groupName          String?
+  refNo              String?
+  narration          String?
+  amount             Float    @default(0)
+  openingPayment     Float    @default(0)
+  preparedBy         String?
+  isDeleted          Boolean  @default(false)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  party              Party?   @relation(fields: [partyId], references: [id], onDelete: SetNull)
+
+  @@index([userId, isDeleted])
+  @@index([userId, date])
+  @@index([userId, entryType])
+  @@index([userId, partyId])
+  @@index([userId, cashBookName])
 }
