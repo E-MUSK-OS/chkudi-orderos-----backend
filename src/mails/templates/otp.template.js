@@ -82,7 +82,7 @@ body{
 
 <div class="header">
 
-<h1>Chkudi OrderOS</h1>
+<h1>NetuOrderOS</h1>
 
 </div>
 
@@ -121,7 +121,7 @@ you can safely ignore this email.
 
 <div class="footer">
 
-© ${new Date().getFullYear()} Chkudi OrderOS
+© ${new Date().getFullYear()} NetuOrderOS
 
 </div>
 

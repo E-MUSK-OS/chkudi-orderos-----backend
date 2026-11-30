@@ -25,7 +25,7 @@ export const sendMail = async ({
   const senderEmail = process.env.SMTP_EMAIL || process.env.CONTACT_EMAIL;
 
   await transporter.sendMail({
-    from: `"Chkudi OrderOS" <${senderEmail}>`,
+    from: `"NetuOrderOS" <${senderEmail}>`,
     to,
     subject,
     html,
