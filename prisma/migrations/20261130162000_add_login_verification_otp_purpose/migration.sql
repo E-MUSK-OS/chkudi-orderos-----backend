@@ -1,0 +1,2 @@
+-- Add LOGIN_VERIFICATION to OtpPurpose enum without data loss
+ALTER TYPE "OtpPurpose" ADD VALUE IF NOT EXISTS 'LOGIN_VERIFICATION';

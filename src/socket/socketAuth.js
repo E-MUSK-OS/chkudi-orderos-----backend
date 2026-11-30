@@ -1,0 +1,112 @@
+import { verifyAccessToken } from "../utils/jwt.js";
+import { isAllowedOrigin } from "../middleware/csrf.middleware.js";
+
+const DEFAULT_ALLOWED_ORIGINS = [
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+  "https://netuorderos.io",
+  "https://www.netuorderos.io",
+  "https://chkudi-orderos-frontend.vercel.app",
+];
+
+/**
+ * Shared Socket.IO origin validator for local dev and production subdomains.
+ */
+export const isSocketOriginAllowed = (origin, extraOrigins = []) => {
+  if (!origin) return true;
+
+  const list = [...DEFAULT_ALLOWED_ORIGINS, ...extraOrigins];
+  if (process.env.FRONTEND_URL && !list.includes(process.env.FRONTEND_URL)) {
+    list.push(process.env.FRONTEND_URL);
+  }
+
+  return Boolean(
+    list.includes(origin) ||
+      isAllowedOrigin(origin) ||
+      origin.endsWith(".netuorderos.io") ||
+      /^http:\/\/localhost:\d+$/.test(origin) ||
+      /^http:\/\/127\.0\.0\.1:\d+$/.test(origin) ||
+      /^http:\/\/192\.168\.\d+\.\d+:\d+$/.test(origin)
+  );
+};
+
+/**
+ * Extracts the accessToken from the Socket.IO handshake cookie header or auth payload.
+ */
+export const extractSocketAccessToken = (handshake) => {
+  const rawCookie = handshake?.headers?.cookie || "";
+  if (rawCookie) {
+    const pairs = rawCookie.split(";");
+    for (const pair of pairs) {
+      const idx = pair.indexOf("=");
+      if (idx === -1) continue;
+      const name = pair.slice(0, idx).trim();
+      if (name === "accessToken") {
+        try {
+          return decodeURIComponent(pair.slice(idx + 1).trim());
+        } catch {
+          return pair.slice(idx + 1).trim();
+        }
+      }
+    }
+  }
+
+  const authToken = handshake?.auth?.token;
+  if (typeof authToken === "string" && authToken.trim()) {
+    return authToken.replace(/^Bearer\s+/i, "").trim();
+  }
+
+  return null;
+};
+
+/**
+ * Socket.IO authentication middleware that verifies the HttpOnly accessToken cookie.
+ */
+export const socketAuthMiddleware = (socket, next) => {
+  try {
+    const token = extractSocketAccessToken(socket.handshake);
+    if (!token) {
+      return next(new Error("Unauthorized: access token missing"));
+    }
+
+    const decoded = verifyAccessToken(token);
+    if (!decoded?.id) {
+      return next(new Error("Unauthorized: invalid token payload"));
+    }
+
+    socket.data.userId = decoded.id;
+    return next();
+  } catch {
+    return next(new Error("Unauthorized: invalid or expired token"));
+  }
+};
+
+/**
+ * Attaches authenticated room joining and disconnect handlers to a Socket.IO server.
+ */
+export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
+  io.use(socketAuthMiddleware);
+
+  io.on("connection", (socket) => {
+    const authedUserId = socket.data.userId;
+    console.log("🟢 Socket connected:", socket.id, "user:", authedUserId);
+
+    if (authedUserId) {
+      socket.join(`user:${authedUserId}`);
+      console.log(`${logPrefix} User ${authedUserId} auto-joined room user:${authedUserId}`);
+    }
+
+    socket.on("join:user", (requestedUserId) => {
+      if (!authedUserId) return;
+      // Only allow joining the authenticated user's own room
+      if (requestedUserId && requestedUserId !== authedUserId) {
+        return;
+      }
+      socket.join(`user:${authedUserId}`);
+    });
+
+    socket.on("disconnect", (reason) => {
+      console.log("🔴 Socket disconnected:", socket.id, reason);
+    });
+  });
+};

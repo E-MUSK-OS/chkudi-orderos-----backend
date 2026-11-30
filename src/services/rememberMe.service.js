@@ -253,6 +253,22 @@ const isTokenRecordActiveAndUserAllowed = (token, now) => {
   return true;
 };
 
+export const hasValidRememberMeForUser = async ({ rawCookie, userId }) => {
+  if (!rawCookie || !userId) return false;
+
+  const parsed = parseRememberMeCookie(rawCookie);
+  if (!parsed) return false;
+
+  const { selector, validator } = parsed;
+  const token = await findRememberMeBySelector(selector);
+  if (!token || token.userId !== userId) return false;
+
+  const now = new Date();
+  if (!isTokenRecordActiveAndUserAllowed(token, now)) return false;
+
+  return constantTimeHashEquals(validator, token.validatorHash);
+};
+
 export const rememberLoginService = async ({ rawCookie, req, res }) => {
   res.setHeader("Cache-Control", "no-store, private");
 

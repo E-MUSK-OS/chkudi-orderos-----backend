@@ -99,7 +99,7 @@ export const requirePermission = (resourceId, action) => {
           if (Array.isArray(rightsList) && rightsList.length > 0) {
             const cleanQuery = resourceId.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
 
-            // Find all matching permission entries (exact, slug-mapped, prefix, substring)
+            // Find all matching permission entries (exact, slug-mapped, or sub-route with '/' boundary)
             const matchingPerms = rightsList.filter((p) => {
               if (!p || !p.id) return false;
               const cleanId = p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
@@ -109,12 +109,10 @@ export const requirePermission = (resourceId, action) => {
                 cleanId === cleanQuery ||
                 cleanPath === cleanQuery ||
                 mapped === cleanQuery ||
-                cleanId.startsWith(cleanQuery) ||
-                cleanQuery.startsWith(cleanId) ||
-                cleanPath.startsWith(cleanQuery) ||
-                cleanQuery.startsWith(cleanPath) ||
-                cleanId.includes(cleanQuery) ||
-                cleanQuery.includes(cleanId)
+                cleanId.startsWith(`${cleanQuery}/`) ||
+                cleanPath.startsWith(`${cleanQuery}/`) ||
+                mapped.startsWith(`${cleanQuery}/`) ||
+                (mapped !== "" && cleanQuery.startsWith(`${mapped}/`))
               );
             });
 
@@ -147,12 +145,17 @@ export const requirePermission = (resourceId, action) => {
       }
 
       // 4. Fallback for legacy users without specific `rights` JSON
-      // If the resource page is in allowedPages, allow read, or check if allowedPages permits it
+      // If the resource page is in allowedPages, allow read, or allow write only when no granular rights JSON is set
       const hasPageAccess = allowedPages.some(
-        (page) => page === resourceId || resourceId.startsWith(page) || page.startsWith(resourceId)
+        (page) => page === resourceId || resourceId.startsWith(`${page}/`) || page.startsWith(`${resourceId}/`)
       );
 
-      if (hasPageAccess) {
+      const hasExplicitRights =
+        Array.isArray(user.rights)
+          ? user.rights.length > 0
+          : typeof user.rights === "string" && user.rights.trim() !== "" && user.rights.trim() !== "[]";
+
+      if (hasPageAccess && (action === "read" || !hasExplicitRights)) {
         return next();
       }
 

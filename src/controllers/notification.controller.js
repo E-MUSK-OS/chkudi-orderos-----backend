@@ -12,7 +12,7 @@ import {
 
 export const getNotifications = async (req, res) => {
   try {
-    const notifications = await getNotificationsService(req.user.id);
+    const notifications = await getNotificationsService(req.user.actualId || req.user.id);
 
     return res.status(200).json({
       success: true,
@@ -33,7 +33,7 @@ export const getNotifications = async (req, res) => {
 
 export const getUnreadNotificationCount = async (req, res) => {
   try {
-    const count = await getUnreadNotificationCountService(req.user.id);
+    const count = await getUnreadNotificationCountService(req.user.actualId || req.user.id);
 
     return res.status(200).json({
       success: true,
@@ -58,7 +58,7 @@ export const markNotificationRead = async (req, res) => {
   try {
     const notification = await markNotificationReadService({
       notificationId: req.params.id,
-      userId: req.user.id,
+      userId: req.user.actualId || req.user.id,
     });
 
     return res.status(200).json({
@@ -80,7 +80,7 @@ export const markNotificationRead = async (req, res) => {
 
 export const markAllNotificationsRead = async (req, res) => {
   try {
-    await markAllNotificationsReadService(req.user.id);
+    await markAllNotificationsReadService(req.user.actualId || req.user.id);
 
     return res.status(200).json({
       success: true,
@@ -102,7 +102,7 @@ export const dismissNotification = async (req, res) => {
   try {
     const notification = await dismissNotificationService({
       notificationId: req.params.id,
-      userId: req.user.id,
+      userId: req.user.actualId || req.user.id,
     });
 
     return res.status(200).json({

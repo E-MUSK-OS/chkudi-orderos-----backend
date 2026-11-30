@@ -37,13 +37,32 @@ body{
     padding:40px;
 }
 
+.otp-box{
+    text-align:center;
+    margin:28px 0 10px 0;
+}
+
 .otp{
+    display:inline-block;
+    padding:14px 28px;
+    background:#f8fafc;
+    border:1px solid #cbd5e1;
+    border-radius:8px;
     font-size:34px;
     font-weight:bold;
     letter-spacing:8px;
     text-align:center;
     color:#2563eb;
-    margin:35px 0;
+    user-select:all;
+    -webkit-user-select:all;
+    -moz-user-select:all;
+}
+
+.copy-hint{
+    text-align:center;
+    color:#64748b;
+    font-size:12px;
+    margin:0 0 26px 0;
 }
 
 .footer{
@@ -73,15 +92,17 @@ body{
 
 <p>
 
-Use the OTP below to verify your email.
+${message || "Use the OTP below to verify your email."}
 
 </p>
 
-<div class="otp">
-
-${otp}
-
+<div class="otp-box">
+  <div class="otp">${otp}</div>
 </div>
+
+<p class="copy-hint">
+  Click or tap the code above to select and copy it.
+</p>
 
 <p>
 

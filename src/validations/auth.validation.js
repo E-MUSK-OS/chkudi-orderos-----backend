@@ -41,6 +41,16 @@ export const loginSchema = z.object({
   remember: z.boolean().optional().default(false),
 });
 
+export const verifyLoginOtpSchema = z.object({
+  otpChallengeToken: z.string().trim().min(1, "OTP challenge token is required"),
+
+  otp: z.string().trim().length(6, "OTP must be 6 digits"),
+});
+
+export const resendLoginOtpSchema = z.object({
+  otpChallengeToken: z.string().trim().min(1, "OTP challenge token is required"),
+});
+
 export const stepUpSchema = z.object({
   password: z.string().min(1, "Password is required"),
 });

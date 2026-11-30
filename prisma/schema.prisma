@@ -2600,6 +2600,7 @@ enum Role {
 enum OtpPurpose {
   EMAIL_VERIFICATION
   FORGOT_PASSWORD
+  LOGIN_VERIFICATION
 }
 
 enum ScanStatus {

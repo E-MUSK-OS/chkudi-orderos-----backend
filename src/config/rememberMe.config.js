@@ -31,35 +31,94 @@ export const USER_SESSION_MS =
 export const STEP_UP_FRESH_MS =
   REMEMBER_ME_CONFIG.STEP_UP_FRESH_MINUTES * 60 * 1000;
 
+const isLocalOrIpHost = (hostname) => {
+  if (!hostname) return true;
+  const clean = String(hostname).toLowerCase().split(":")[0];
+  if (clean === "localhost" || clean === "127.0.0.1" || clean === "::1") return true;
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(clean)) return true;
+  return false;
+};
+
+const getRequestHostname = (req) => {
+  if (!req) return "";
+  const forwardedHost = String(req.headers?.["x-forwarded-host"] || "")
+    .split(",")[0]
+    .trim();
+  const rawHost = forwardedHost || req.hostname || req.headers?.host || "";
+  return String(rawHost).split(":")[0].trim().toLowerCase();
+};
+
 export const isHttpsRequest = (req) => {
   if (!req) return process.env.NODE_ENV === "production";
   const forwardedProto = String(req.headers?.["x-forwarded-proto"] || "")
     .split(",")[0]
     .trim()
     .toLowerCase();
+  if (req.secure || forwardedProto === "https") {
+    return true;
+  }
+  const hostname = getRequestHostname(req);
+  if (isLocalOrIpHost(hostname)) {
+    return false;
+  }
   return Boolean(
-    req.secure ||
-      forwardedProto === "https" ||
-      process.env.NODE_ENV === "production"
+    process.env.NODE_ENV === "production" ||
+      String(process.env.BACKEND_URL || "").startsWith("https://")
   );
+};
+
+export const getEffectiveCookieDomain = (req) => {
+  const hostname = getRequestHostname(req);
+  if (!hostname || isLocalOrIpHost(hostname)) {
+    return undefined;
+  }
+
+  if (REMEMBER_ME_CONFIG.COOKIE_DOMAIN) {
+    const configured = REMEMBER_ME_CONFIG.COOKIE_DOMAIN.toLowerCase();
+    const bare = configured.startsWith(".") ? configured.slice(1) : configured;
+    if (hostname === bare || hostname.endsWith(`.${bare}`)) {
+      return configured;
+    }
+    return undefined;
+  }
+
+  // Auto-share cookie across frontend/backend subdomains (e.g., netuorderos.io & api.netuorderos.io)
+  try {
+    const frontendUrl = process.env.FRONTEND_URL;
+    if (frontendUrl) {
+      const frontendHost = new URL(frontendUrl).hostname.toLowerCase();
+      if (!isLocalOrIpHost(frontendHost)) {
+        const rootCandidate = frontendHost.replace(/^www\./, "");
+        if (
+          hostname === rootCandidate ||
+          hostname.endsWith(`.${rootCandidate}`)
+        ) {
+          return `.${rootCandidate}`;
+        }
+      }
+    }
+  } catch {}
+
+  return undefined;
 };
 
 // Use __Host- prefix when HTTPS-only and no Domain attribute is set (host-locked cookie)
 export const getRememberMeCookieName = (req) => {
-  return isHttpsRequest(req) && !REMEMBER_ME_CONFIG.COOKIE_DOMAIN
+  return isHttpsRequest(req) && !getEffectiveCookieDomain(req)
     ? "__Host-remember_me"
     : "remember_me";
 };
 
 export const getCsrfCookieName = (req) => {
-  return isHttpsRequest(req) && !REMEMBER_ME_CONFIG.COOKIE_DOMAIN
+  return isHttpsRequest(req) && !getEffectiveCookieDomain(req)
     ? "__Host-csrf"
     : "csrf_token";
 };
 
 export const getRememberMeCookieOptions = (req, maxAgeMs = REMEMBER_ME_ABSOLUTE_MS) => {
   const secure = isHttpsRequest(req);
-  const sameSite = process.env.COOKIE_SAMESITE || (secure && REMEMBER_ME_CONFIG.COOKIE_DOMAIN ? "none" : "lax");
+  const domain = getEffectiveCookieDomain(req);
+  const sameSite = process.env.COOKIE_SAMESITE || "lax";
   const opts = {
     httpOnly: true, // Prevent XSS JavaScript access to persistent token cookie
     secure,
@@ -67,8 +126,8 @@ export const getRememberMeCookieOptions = (req, maxAgeMs = REMEMBER_ME_ABSOLUTE_
     path: "/",
     maxAge: maxAgeMs,
   };
-  if (REMEMBER_ME_CONFIG.COOKIE_DOMAIN) {
-    opts.domain = REMEMBER_ME_CONFIG.COOKIE_DOMAIN;
+  if (domain) {
+    opts.domain = domain;
   }
   return opts;
 };
@@ -83,7 +142,8 @@ export const getClearRememberMeCookieOptions = (req) => {
 
 export const getCsrfCookieOptions = (req) => {
   const secure = isHttpsRequest(req);
-  const sameSite = process.env.COOKIE_SAMESITE || (secure && REMEMBER_ME_CONFIG.COOKIE_DOMAIN ? "none" : "lax");
+  const domain = getEffectiveCookieDomain(req);
+  const sameSite = process.env.COOKIE_SAMESITE || "lax";
   const opts = {
     httpOnly: false, // Readable by same-origin client for double-submit header
     secure,
@@ -91,8 +151,8 @@ export const getCsrfCookieOptions = (req) => {
     path: "/",
     maxAge: REMEMBER_ME_ABSOLUTE_MS,
   };
-  if (REMEMBER_ME_CONFIG.COOKIE_DOMAIN) {
-    opts.domain = REMEMBER_ME_CONFIG.COOKIE_DOMAIN;
+  if (domain) {
+    opts.domain = domain;
   }
   return opts;
 };
@@ -109,4 +169,24 @@ export const readRememberMeCookieFromReq = (req) => {
 export const readCsrfCookieFromReq = (req) => {
   if (!req?.cookies) return null;
   return req.cookies["__Host-csrf"] || req.cookies["csrf_token"] || null;
+};
+
+export const AUTH_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export const setAuthCookies = (req, res, { accessToken, refreshToken } = {}) => {
+  if (!res || typeof res.cookie !== "function") return;
+  const opts = getRememberMeCookieOptions(req, AUTH_TOKEN_MAX_AGE_MS);
+  if (accessToken) {
+    res.cookie("accessToken", accessToken, opts);
+  }
+  if (refreshToken) {
+    res.cookie("refreshToken", refreshToken, opts);
+  }
+};
+
+export const clearAuthCookies = (req, res) => {
+  if (!res || typeof res.clearCookie !== "function") return;
+  const clearOpts = getClearRememberMeCookieOptions(req);
+  res.clearCookie("accessToken", clearOpts);
+  res.clearCookie("refreshToken", clearOpts);
 };

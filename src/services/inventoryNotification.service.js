@@ -1,4 +1,41 @@
+import prisma from "../config/prisma.js";
 import { createNotificationService } from "./notification.service.js";
+
+/**
+ * Resolves the workspace SuperAdmin ID and all active ADMIN user IDs under that SuperAdmin.
+ */
+const getSuperAdminAndAdminIds = async (superAdminId) => {
+  if (!superAdminId) return [];
+
+  const admins = await prisma.user.findMany({
+    where: {
+      role: "ADMIN",
+      isActive: true,
+      OR: [
+        { createdById: superAdminId },
+        { userMapping: { superAdminId } },
+        { userMapping: { adminId: superAdminId } },
+      ],
+    },
+    select: { id: true },
+  });
+
+  return Array.from(new Set([superAdminId, ...admins.map((a) => a.id)]));
+};
+
+/**
+ * Sends a notification to all specified recipient user IDs.
+ */
+const notifyUsers = async (userIds, payload) => {
+  await Promise.all(
+    userIds.map((userId) =>
+      createNotificationService({
+        userId,
+        ...payload,
+      })
+    )
+  );
+};
 
 export const checkInventoryNotifications = async (inventory) => {
   const stock = inventory.availableStock;
@@ -12,14 +49,8 @@ export const checkInventoryNotifications = async (inventory) => {
 
   let newLevel = inventory.lastNotificationLevel;
 
-  if (stock > 25) {
+  if (stock > 10) {
     newLevel = null;
-  } else if (stock > 10) {
-    if (inventory.lastNotificationLevel === 0) {
-      newLevel = 25;
-    } else if (inventory.lastNotificationLevel === 10) {
-      newLevel = 25;
-    }
   } else if (stock > 0) {
     if (inventory.lastNotificationLevel === 0) {
       newLevel = 10;
@@ -27,14 +58,14 @@ export const checkInventoryNotifications = async (inventory) => {
   }
 
   // ======================================================
-  // Out Of Stock
+  // Out Of Stock (<= 0) -> Notify SuperAdmin & all Admins
   // ======================================================
 
-  if (stock <= 0 && inventory.lastNotificationLevel !== 0) {
-    await createNotificationService({
-      userId: inventory.userId,
+  if (stock <= 0) {
+    const recipientIds = await getSuperAdminAndAdminIds(inventory.userId);
+    await notifyUsers(recipientIds, {
       title: "Out of Stock",
-      message: `${productName} (${variantSku}) is out of stock.`,
+      message: `${productName} (${variantSku}) is out of stock (0 remaining).`,
       type: "INVENTORY",
       priority: "CRITICAL",
       entityId: inventory.id,
@@ -47,14 +78,14 @@ export const checkInventoryNotifications = async (inventory) => {
   }
 
   // ======================================================
-  // Critical Low Stock
+  // Critical Low Stock (1..10) -> Notify SuperAdmin & all Admins
   // ======================================================
 
-  if (stock > 0 && stock <= 10 && inventory.lastNotificationLevel !== 10) {
-    await createNotificationService({
-      userId: inventory.userId,
+  if (stock > 0 && stock <= 10) {
+    const recipientIds = await getSuperAdminAndAdminIds(inventory.userId);
+    await notifyUsers(recipientIds, {
       title: "Critical Low Stock",
-      message: `${productName} (${variantSku}) has only ${stock} items remaining.`,
+      message: `${productName} (${variantSku}) stock is low (${stock} remaining, 10 or less).`,
       type: "INVENTORY",
       priority: "HIGH",
       entityId: inventory.id,
@@ -63,26 +94,6 @@ export const checkInventoryNotifications = async (inventory) => {
 
     return {
       lastNotificationLevel: 10,
-    };
-  }
-
-  // ======================================================
-  // Low Stock
-  // ======================================================
-
-  if (stock > 10 && stock <= 25 && inventory.lastNotificationLevel !== 25) {
-    await createNotificationService({
-      userId: inventory.userId,
-      title: "Low Stock Alert",
-      message: `${productName} (${variantSku}) stock is running low (${stock}).`,
-      type: "INVENTORY",
-      priority: "MEDIUM",
-      entityId: inventory.id,
-      entityType: "PRODUCT_INVENTORY",
-    });
-
-    return {
-      lastNotificationLevel: 25,
     };
   }
 

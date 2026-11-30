@@ -1,3 +1,5 @@
+import prisma from "../config/prisma.js";
+import { getIO } from "../socket/socket.js";
 import {
   findClientConfigByWorkspaceId,
   upsertClientConfigByWorkspaceId,
@@ -122,6 +124,31 @@ export const updateClientConfigService = async (requestingUser, updateData) => {
     payload,
     actorId
   );
+
+  // Notify all active users in this workspace to refresh their in-memory client config
+  try {
+    const workspaceUsers = await prisma.user.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { id: workspaceSuperAdminId },
+          { createdById: workspaceSuperAdminId },
+          { userMapping: { superAdminId: workspaceSuperAdminId } },
+          { userMapping: { adminId: workspaceSuperAdminId } },
+        ],
+      },
+      select: { id: true },
+    });
+
+    const io = getIO();
+    for (const u of workspaceUsers) {
+      io.to(`user:${u.id}`).emit("clientConfig:updated", {
+        workspaceSuperAdminId,
+      });
+    }
+  } catch (err) {
+    console.warn("Failed to emit clientConfig:updated:", err?.message);
+  }
 
   return {
     ...saved,

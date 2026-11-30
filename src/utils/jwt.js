@@ -30,3 +30,22 @@ export const generatePasswordResetToken = (payload) => {
 export const verifyPasswordResetToken = (token) => {
   return jwt.verify(token, process.env.JWT_RESET_PASSWORD_SECRET);
 };
+
+const getLoginOtpChallengeSecret = () =>
+  `${process.env.JWT_ACCESS_SECRET}:login-otp-challenge`;
+
+export const generateLoginOtpChallengeToken = (payload) => {
+  return jwt.sign(
+    { ...payload, purpose: "LOGIN_OTP_CHALLENGE" },
+    getLoginOtpChallengeSecret(),
+    { expiresIn: "10m" }
+  );
+};
+
+export const verifyLoginOtpChallengeToken = (token) => {
+  const payload = jwt.verify(token, getLoginOtpChallengeSecret());
+  if (payload?.purpose !== "LOGIN_OTP_CHALLENGE") {
+    throw new Error("Invalid login OTP challenge token");
+  }
+  return payload;
+};

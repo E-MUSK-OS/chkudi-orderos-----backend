@@ -1,6 +1,8 @@
 import {
   signupSchema,
   loginSchema,
+  verifyLoginOtpSchema,
+  resendLoginOtpSchema,
   stepUpSchema,
   sendOtpSchema,
   verifyOtpSchema,
@@ -10,6 +12,8 @@ import {
 import {
   signupService,
   loginService,
+  verifyLoginOtpService,
+  resendLoginOtpService,
   logoutService,
   stepUpAuthService,
   refreshTokenService,
@@ -26,7 +30,11 @@ import {
   revokeAllAuthForUserService,
   revokeUserDeviceService,
 } from "../services/rememberMe.service.js";
-import { readRememberMeCookieFromReq } from "../config/rememberMe.config.js";
+import {
+  readRememberMeCookieFromReq,
+  setAuthCookies,
+  clearAuthCookies,
+} from "../config/rememberMe.config.js";
 import { verifyAccessToken } from "../utils/jwt.js";
 import { resendOtpService } from "../repositories/auth.repository.js";
 import { ZodError } from "zod";
@@ -64,6 +72,19 @@ export const login = async (req, res) => {
     const result = await loginService({ ...data, req, res });
     res.setHeader("Cache-Control", "no-store, private");
 
+    if (result?.requiresOtp) {
+      return res.status(200).json({
+        success: true,
+        message: "OTP sent to your email",
+        data: result,
+      });
+    }
+
+    setAuthCookies(req, res, {
+      accessToken: result?.accessToken,
+      refreshToken: result?.refreshToken,
+    });
+
     return res.status(200).json({
       success: true,
       message: "Login successful",
@@ -84,16 +105,76 @@ export const login = async (req, res) => {
   }
 };
 
+export const verifyLoginOtp = async (req, res) => {
+  try {
+    const data = verifyLoginOtpSchema.parse(req.body);
+
+    const result = await verifyLoginOtpService({ ...data, req, res });
+    setAuthCookies(req, res, {
+      accessToken: result?.accessToken,
+      refreshToken: result?.refreshToken,
+    });
+    res.setHeader("Cache-Control", "no-store, private");
+
+    return res.status(200).json({
+      success: true,
+      message: "Login successful",
+      data: result,
+    });
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return res.status(400).json({
+        success: false,
+        message: error.issues[0].message,
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
+export const resendLoginOtp = async (req, res) => {
+  try {
+    const data = resendLoginOtpSchema.parse(req.body);
+
+    await resendLoginOtpService(data);
+
+    return res.status(200).json({
+      success: true,
+      message: "OTP sent successfully",
+    });
+  } catch (error) {
+    if (error instanceof ZodError) {
+      return res.status(400).json({
+        success: false,
+        message: error.issues[0].message,
+      });
+    }
+
+    return res.status(400).json({
+      success: false,
+      message: error.message,
+    });
+  }
+};
+
 export const logout = async (req, res) => {
   try {
-    const refreshToken = req.body?.refreshToken || null;
+    const refreshToken = req.body?.refreshToken || req.cookies?.refreshToken || null;
     const rawRememberCookie = readRememberMeCookieFromReq(req);
 
     let sessionId = null;
     const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith("Bearer ")) {
+    const rawAccessToken =
+      (authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : null) ||
+      req.cookies?.accessToken ||
+      null;
+    if (rawAccessToken) {
       try {
-        const decoded = verifyAccessToken(authHeader.split(" ")[1]);
+        const decoded = verifyAccessToken(rawAccessToken);
         sessionId = decoded?.sid || null;
       } catch {}
     }
@@ -104,6 +185,7 @@ export const logout = async (req, res) => {
       req,
       res,
     });
+    clearAuthCookies(req, res);
 
     return res.status(200).json({
       success: true,
@@ -126,9 +208,14 @@ export const logout = async (req, res) => {
 
 export const refreshToken = async (req, res) => {
   try {
-    const { refreshToken } = req.body;
+    const incomingRefreshToken = req.body?.refreshToken || req.cookies?.refreshToken;
 
-    const tokens = await refreshTokenService(refreshToken);
+    const tokens = await refreshTokenService(incomingRefreshToken);
+    setAuthCookies(req, res, {
+      accessToken: tokens?.accessToken,
+      refreshToken: tokens?.refreshToken,
+    });
+    res.setHeader("Cache-Control", "no-store, private");
 
     return res.status(200).json({
       success: true,
@@ -317,12 +404,19 @@ export const rememberLogin = async (req, res) => {
     const outcome = await rememberLoginService({ rawCookie, req, res });
 
     if (!outcome.authenticated) {
+      clearAuthCookies(req, res);
       // Uniform 401 response prevents leaking selector existence or failure cause
       return res.status(401).json({
         success: false,
         message: "Authentication required",
       });
     }
+
+    setAuthCookies(req, res, {
+      accessToken: outcome.data?.accessToken,
+      refreshToken: outcome.data?.refreshToken,
+    });
+    res.setHeader("Cache-Control", "no-store, private");
 
     return res.status(200).json({
       success: true,
@@ -350,6 +444,10 @@ export const stepUpAuth = async (req, res) => {
       sessionId: req.sessionId,
       password,
       req,
+    });
+    setAuthCookies(req, res, {
+      accessToken: result?.accessToken,
+      refreshToken: result?.refreshToken,
     });
     res.setHeader("Cache-Control", "no-store, private");
     return res.status(200).json({
@@ -423,6 +521,7 @@ export const revokeAllSessions = async (req, res) => {
       "USER_LOGOUT_ALL"
     );
     clearRememberMeCookie(req, res);
+    clearAuthCookies(req, res);
     return res.status(200).json({
       success: true,
       message: "Signed out from all devices",

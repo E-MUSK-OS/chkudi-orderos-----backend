@@ -2,6 +2,8 @@ import { Router } from "express";
 import {
   signup,
   login,
+  verifyLoginOtp,
+  resendLoginOtp,
   logout,
   rememberLogin,
   stepUpAuth,
@@ -31,6 +33,8 @@ const router = Router();
 router.get("/csrf-token", issueCsrfTokenController);
 router.post("/signup", signup);
 router.post("/login", loginRateLimiter, login);
+router.post("/verify-login-otp", loginRateLimiter, verifyLoginOtp);
+router.post("/resend-login-otp", loginRateLimiter, resendLoginOtp);
 router.post("/remember-login", rememberMeRateLimiter, verifyCsrfAndOrigin, rememberLogin);
 router.post("/logout", verifyCsrfAndOrigin, logout);
 router.post("/step-up", verifyJWT, verifyCsrfAndOrigin, stepUpAuth);

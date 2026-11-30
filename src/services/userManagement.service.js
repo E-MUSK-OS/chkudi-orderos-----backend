@@ -17,6 +17,7 @@ import {
   deleteUserById,
 } from "../repositories/userManagement.repository.js";
 import { generateUniqueUsername } from "../utils/username.js";
+import { getIO } from "../socket/socket.js";
 
 const resolveUserHierarchy = async (user) => {
   if (!user) return user;
@@ -573,6 +574,18 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
     throw new Error("Only SuperAdmin can assign the SuperAdmin role.");
   }
 
+  // Non-superadmin cannot modify their own role or permissions/rights
+  const isSelfEdit = user.id === editorId;
+  if (isSelfEdit && requestingUser.role !== "SUPERADMIN") {
+    if (
+      data.rights !== undefined ||
+      data.allowedPages !== undefined ||
+      (data.role !== undefined && data.role !== user.role)
+    ) {
+      throw new Error("Access denied. You cannot modify your own role or permissions.");
+    }
+  }
+
   // Email duplicate check if changed
   if (data.email && data.email.toLowerCase().trim() !== user.email.toLowerCase()) {
     const existing = await findUserByEmailOrUsername(data.email, null);
@@ -583,7 +596,7 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
 
   // Downstream grant restriction for ADMIN
   if ((requestingUser.role === "ADMIN" || requestingUser.role === "USER") && data.allowedPages !== undefined) {
-    const adminDetails = await findUserById(requestingUser.id);
+    const adminDetails = await findUserById(editorId);
     const adminAllowed = requestingUser.allowedPages || adminDetails?.allowedPages || [];
     if (adminAllowed.length > 0 && !adminAllowed.includes("ALL")) {
       const attemptedPages = Array.isArray(data.allowedPages) ? data.allowedPages : [];
@@ -631,6 +644,17 @@ export const updateUserService = async ({ id, requestingUser, data }) => {
       id,
       updatePayload.password ? "ADMIN_PASSWORD_CHANGE" : "ACCOUNT_DISABLED"
     );
+  }
+  if (
+    updatePayload.rights !== undefined ||
+    updatePayload.allowedPages !== undefined ||
+    updatePayload.role !== undefined
+  ) {
+    try {
+      getIO().to(`user:${id}`).emit("user:permissionsUpdated", { userId: id });
+    } catch (e) {
+      console.warn("Failed to emit user:permissionsUpdated:", e?.message);
+    }
   }
   return await resolveUserHierarchy(updated);
 };

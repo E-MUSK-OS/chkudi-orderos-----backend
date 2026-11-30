@@ -16,6 +16,8 @@ import {
   verifyRefreshToken,
   generatePasswordResetToken,
   verifyPasswordResetToken,
+  generateLoginOtpChallengeToken,
+  verifyLoginOtpChallengeToken,
 } from "../utils/jwt.js";
 import { generateUniqueUsername } from "../utils/username.js";
 import { generateOTP } from "../utils/otp.js";
@@ -30,9 +32,11 @@ import {
 } from "../repositories/otp.repository.js";
 import { DUMMY_BCRYPT_HASH } from "../utils/security.js";
 import { markSessionStepUp, revokeUserSession } from "../repositories/rememberMe.repository.js";
+import { readRememberMeCookieFromReq } from "../config/rememberMe.config.js";
 import {
   clearRememberMeCookie,
   formatAuthUserResponse,
+  hasValidRememberMeForUser,
   issueRememberMeTokenAndCookie,
   issueSessionForUser,
   revokeAllAuthForUserService,
@@ -143,6 +147,98 @@ export const loginService = async ({ email, password, remember = false, req = nu
     throw new Error("Your account has been locked by NetuTechno.");
   }
 
+  const rawRememberCookie = req ? readRememberMeCookieFromReq(req) : null;
+  const isRememberTrusted = rawRememberCookie
+    ? await hasValidRememberMeForUser({
+        rawCookie: rawRememberCookie,
+        userId: user.id,
+      })
+    : false;
+
+  if (!isRememberTrusted) {
+    await sendOtpService({
+      email: user.email,
+      purpose: "LOGIN_VERIFICATION",
+    });
+
+    const otpChallengeToken = generateLoginOtpChallengeToken({
+      id: user.id,
+      email: user.email,
+      remember: Boolean(remember),
+    });
+
+    return {
+      requiresOtp: true,
+      email: user.email,
+      otpChallengeToken,
+    };
+  }
+
+  await deleteRefreshTokensByUserId(user.id);
+
+  const { accessToken, refreshToken } = await issueSessionForUser({
+    user,
+    authMethod: "PASSWORD",
+    req,
+  });
+
+  if (req && res && !remember) {
+    clearRememberMeCookie(req, res);
+  }
+
+  return {
+    requiresOtp: false,
+    user: formatAuthUserResponse(user),
+    accessToken,
+    refreshToken,
+  };
+};
+
+export const verifyLoginOtpService = async ({
+  otpChallengeToken,
+  otp,
+  req = null,
+  res = null,
+}) => {
+  let payload;
+  try {
+    payload = verifyLoginOtpChallengeToken(otpChallengeToken);
+  } catch {
+    throw new Error("Login verification session expired. Please login again.");
+  }
+
+  const { email, remember } = payload;
+
+  const savedOtp = await findOtp({
+    email,
+    otp,
+    purpose: "LOGIN_VERIFICATION",
+  });
+
+  if (!savedOtp) {
+    throw new Error("Invalid OTP");
+  }
+
+  if (savedOtp.expiresAt < new Date()) {
+    await deleteOtp(savedOtp.id);
+    throw new Error("OTP has expired");
+  }
+
+  const user = await findUserByEmail(email);
+
+  if (!user) {
+    throw new Error("User not found");
+  }
+
+  if (!user.isActive) {
+    throw new Error("Account is inactive");
+  }
+
+  if (user.isLocked) {
+    throw new Error("Your account has been locked by NetuTechno.");
+  }
+
+  await deleteOtp(savedOtp.id);
   await deleteRefreshTokensByUserId(user.id);
 
   const { accessToken, refreshToken } = await issueSessionForUser({
@@ -164,6 +260,22 @@ export const loginService = async ({ email, password, remember = false, req = nu
     accessToken,
     refreshToken,
   };
+};
+
+export const resendLoginOtpService = async ({ otpChallengeToken }) => {
+  let payload;
+  try {
+    payload = verifyLoginOtpChallengeToken(otpChallengeToken);
+  } catch {
+    throw new Error("Login verification session expired. Please login again.");
+  }
+
+  await sendOtpService({
+    email: payload.email,
+    purpose: "LOGIN_VERIFICATION",
+  });
+
+  return true;
 };
 
 export const logoutService = async (refreshToken, options = {}) => {
@@ -344,20 +456,28 @@ export const sendOtpService = async ({ email, purpose }) => {
     to: email,
 
     subject:
-      purpose === "EMAIL_VERIFICATION"
-        ? "Verify Your Email"
-        : "Reset Password OTP",
+      purpose === "LOGIN_VERIFICATION"
+        ? "Login Verification OTP"
+        : purpose === "EMAIL_VERIFICATION"
+          ? "Verify Your Email"
+          : "Reset Password OTP",
 
     html: otpTemplate({
       fullName: user.fullName,
       otp,
       title:
-        purpose === "EMAIL_VERIFICATION" ? "Verify Email" : "Reset Password",
+        purpose === "LOGIN_VERIFICATION"
+          ? "Verify Login"
+          : purpose === "EMAIL_VERIFICATION"
+            ? "Verify Email"
+            : "Reset Password",
 
       message:
-        purpose === "EMAIL_VERIFICATION"
-          ? "Use the OTP below to verify your email."
-          : "Use the OTP below to reset your password.",
+        purpose === "LOGIN_VERIFICATION"
+          ? "Use the OTP below to verify your login."
+          : purpose === "EMAIL_VERIFICATION"
+            ? "Use the OTP below to verify your email."
+            : "Use the OTP below to reset your password.",
     }),
   });
 
