@@ -114,6 +114,7 @@ model User {
   bankVouchers              BankVoucher[]
   journalVouchers           JournalVoucher[]
   cashVouchers              CashVoucher[]
+  remunerationSalaryReports RemunerationSalaryReport[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -2925,4 +2926,36 @@ model CashVoucher {
   @@index([userId, entryType])
   @@index([userId, partyId])
   @@index([userId, cashBookName])
+}
+
+// ==================================================================================
+// ======================== REMUNERATION & SALARY REPORT MODEL ======================
+// ==================================================================================
+
+model RemunerationSalaryReport {
+  id                    String   @id @default(cuid())
+  userId                String
+  startDate             DateTime
+  endDate               DateTime
+  periodLabel           String
+  partiesCount          Int      @default(0)
+  remunerationEarning   Float    @default(0)
+  salariedEarning       Float    @default(0)
+  remunerationDeduction Float    @default(0)
+  salariedDeduction     Float    @default(0)
+  remunerationNetSalary Float    @default(0)
+  salariedNetSalary     Float    @default(0)
+  remunerationAdvance   Float    @default(0)
+  salariedAdvance       Float    @default(0)
+  remunerationNetPayable Float   @default(0)
+  salariedNetPayable    Float    @default(0)
+  status                String   @default("Pending")
+  items                 Json?    @default("[]")
+  createdAt             DateTime @default(now())
+  updatedAt             DateTime @updatedAt
+
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, startDate])
+  @@index([userId, status])
 }

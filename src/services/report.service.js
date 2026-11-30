@@ -1,6 +1,10 @@
 import { getAmazonReportRepo } from "../repositories/report.repository.js";
 import {
   getRemunerationSalaryReportRepo,
+  getRemunerationSalaryRunByIdRepo,
+  saveRemunerationSalaryReportRepo,
+  updateRemunerationSalaryStatusRepo,
+  deleteRemunerationSalaryReportRepo,
   getTallyExportReportRepo,
   getProfitLossReportRepo,
   getPurchaseAccountReportRepo,
@@ -13,6 +17,18 @@ export const getAmazonReportService = async (userId, filters) => {
 
 export const getRemunerationSalaryReportService = async (userId, filters) =>
   getRemunerationSalaryReportRepo(userId, filters);
+
+export const getRemunerationSalaryRunByIdService = async (userId, id) =>
+  getRemunerationSalaryRunByIdRepo(userId, id);
+
+export const saveRemunerationSalaryReportService = async (userId, payload) =>
+  saveRemunerationSalaryReportRepo(userId, payload);
+
+export const updateRemunerationSalaryStatusService = async (userId, id, status) =>
+  updateRemunerationSalaryStatusRepo(userId, id, status);
+
+export const deleteRemunerationSalaryReportService = async (userId, id) =>
+  deleteRemunerationSalaryReportRepo(userId, id);
 
 export const getTallyExportReportService = async (userId, filters) =>
   getTallyExportReportRepo(userId, filters);

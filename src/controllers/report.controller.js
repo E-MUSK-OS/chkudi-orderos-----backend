@@ -1,6 +1,10 @@
 import {
   getAmazonReportService,
   getRemunerationSalaryReportService,
+  getRemunerationSalaryRunByIdService,
+  saveRemunerationSalaryReportService,
+  updateRemunerationSalaryStatusService,
+  deleteRemunerationSalaryReportService,
   getTallyExportReportService,
   getProfitLossReportService,
   getPurchaseAccountReportService,
@@ -19,6 +23,46 @@ export const getAmazonReport = async (req, res, next) => {
 export const getRemunerationSalaryReport = async (req, res, next) => {
   try {
     const data = await getRemunerationSalaryReportService(req.user.id, req.query);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getRemunerationSalaryRunById = async (req, res, next) => {
+  try {
+    const data = await getRemunerationSalaryRunByIdService(req.user.id, req.params.id);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const saveRemunerationSalaryReport = async (req, res, next) => {
+  try {
+    const data = await saveRemunerationSalaryReportService(req.user.id, req.body);
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateRemunerationSalaryStatus = async (req, res, next) => {
+  try {
+    const data = await updateRemunerationSalaryStatusService(
+      req.user.id,
+      req.params.id,
+      req.body?.status
+    );
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const deleteRemunerationSalaryReport = async (req, res, next) => {
+  try {
+    const data = await deleteRemunerationSalaryReportService(req.user.id, req.params.id);
     res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);
