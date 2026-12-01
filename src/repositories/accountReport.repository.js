@@ -922,9 +922,9 @@ export const getProfitLossReportRepo = async (userId, filters = {}) => {
   if (productSku && productSku !== "All") {
     allRows = allRows.filter((r) => r.productSku.toLowerCase() === productSku.toLowerCase());
   }
-  if (missingCost === "MissingCost") {
+  if (missingCost === "MissingCost" || missingCost === "Yes") {
     allRows = allRows.filter((r) => r.missingCost);
-  } else if (missingCost === "WithCost") {
+  } else if (missingCost === "WithCost" || missingCost === "No") {
     allRows = allRows.filter((r) => !r.missingCost);
   }
 
@@ -2088,5 +2088,701 @@ export const getSalesAccountReportRepo = async (userId, filters = {}) => {
     total: combined.length,
     page: 1,
     limit: combined.length || 20,
+  };
+};
+
+export const getCustomReportRepo = async (userId, filters = {}) => {
+  const {
+    reportKey = "",
+    search = "",
+    startDate = "",
+    endDate = "",
+    ledgerKey = "",
+    taxInvoice = "true",
+    retailInvoice = "true",
+    allCompanies = "false",
+  } = filters;
+  const q = String(search || "").trim().toLowerCase();
+  const dateRange = parseDateRange(startDate, endDate);
+
+  if (!reportKey) {
+    return { reportKey: "", columns: [], rows: [], totalRow: null };
+  }
+
+  if (reportKey === "account-payable") {
+    const asOnDate = filters.asOnDate || endDate || "";
+    let asOnEnd = null;
+    if (asOnDate) {
+      const d = new Date(asOnDate);
+      if (!isNaN(d.getTime())) {
+        d.setUTCHours(23, 59, 59, 999);
+        asOnEnd = d;
+      }
+    }
+
+    const [prodInvs, matInvs, partiesMeta] = await Promise.all([
+      prisma.purchaseInvoice.findMany({
+        where: { userId, ...(asOnEnd ? { invoiceDate: { lte: asOnEnd } } : {}) },
+        select: { supplierId: true, billingPartyName: true, netAmount: true, receivedAmount: true },
+      }),
+      prisma.materialPurchaseInvoice.findMany({
+        where: { userId, ...(asOnEnd ? { invoiceDate: { lte: asOnEnd } } : {}) },
+        select: { supplierId: true, supplierName: true, netAmount: true, paidAmount: true, balanceAmount: true },
+      }),
+      prisma.party.findMany({
+        where: { userId, isActive: true },
+        select: { id: true, partyName: true, accountHead: true, phone: true, whatsapp: true },
+      }),
+    ]);
+
+    const partyById = new Map();
+    const partyByName = new Map();
+    for (const p of partiesMeta) {
+      partyById.set(p.id, p);
+      partyByName.set(String(p.partyName || "").trim().toLowerCase(), p);
+    }
+
+    const map = new Map();
+    const add = (supplierId, name, net, paid, explicitBal) => {
+      const partyName = String(name || "Unknown").trim();
+      const meta =
+        (supplierId && partyById.get(supplierId)) ||
+        partyByName.get(partyName.toLowerCase());
+      const key = partyName.toLowerCase();
+      const prev = map.get(key) || {
+        partyName: meta?.partyName || partyName,
+        accountGroup: meta?.accountHead || "Sundry Creditors",
+        contactNo: meta?.phone || meta?.whatsapp || "-",
+        amount: 0,
+      };
+      const bal =
+        explicitBal != null
+          ? Number(explicitBal)
+          : Math.max(0, Number(net || 0) - Number(paid || 0));
+      prev.amount += bal;
+      map.set(key, prev);
+    };
+
+    prodInvs.forEach((i) => add(i.supplierId, i.billingPartyName, i.netAmount, i.receivedAmount, null));
+    matInvs.forEach((i) => add(i.supplierId, i.supplierName, i.netAmount, i.paidAmount, i.balanceAmount));
+
+    let rows = Array.from(map.values())
+      .filter((r) => r.amount > 0)
+      .map((r) => ({
+        ...r,
+        amount: Math.round(r.amount * 100) / 100,
+      }))
+      .sort((a, b) => a.partyName.localeCompare(b.partyName));
+
+    if (q) rows = rows.filter((r) => r.partyName.toLowerCase().includes(q));
+
+    const totalAmount = Math.round(rows.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+
+    return {
+      reportKey,
+      columns: [
+        { key: "partyName", label: "Party Name." },
+        { key: "accountGroup", label: "Account Group." },
+        { key: "contactNo", label: "Contact No." },
+        { key: "amount", label: "Amount.", align: "right", currency: true },
+      ],
+      rows,
+      totalRow: {
+        count: rows.length,
+        totalAmount,
+      },
+    };
+  }
+
+  if (reportKey === "account-receivable") {
+    const asOnDate = filters.asOnDate || endDate || "";
+    let asOnEnd = null;
+    if (asOnDate) {
+      const d = new Date(asOnDate);
+      if (!isNaN(d.getTime())) {
+        d.setUTCHours(23, 59, 59, 999);
+        asOnEnd = d;
+      }
+    }
+
+    const [salesInvs, partiesMeta] = await Promise.all([
+      prisma.salesInvoice.findMany({
+        where: { userId, ...(asOnEnd ? { invoiceDate: { lte: asOnEnd } } : {}) },
+        select: { partyId: true, billingPartyName: true, netAmount: true, receivedAmount: true },
+      }),
+      prisma.party.findMany({
+        where: { userId, isActive: true },
+        select: { id: true, partyName: true, accountHead: true, phone: true, whatsapp: true },
+      }),
+    ]);
+
+    const partyById = new Map();
+    const partyByName = new Map();
+    for (const p of partiesMeta) {
+      partyById.set(p.id, p);
+      partyByName.set(String(p.partyName || "").trim().toLowerCase(), p);
+    }
+
+    const map = new Map();
+    for (const i of salesInvs) {
+      const partyName = String(i.billingPartyName || "Unknown").trim();
+      const meta =
+        (i.partyId && partyById.get(i.partyId)) ||
+        partyByName.get(partyName.toLowerCase());
+      const key = partyName.toLowerCase();
+      const prev = map.get(key) || {
+        partyName: meta?.partyName || partyName,
+        accountGroup: meta?.accountHead || "Sundry Debtors",
+        contactNo: meta?.phone || meta?.whatsapp || "-",
+        amount: 0,
+      };
+      const net = Number(i.netAmount || 0);
+      const rec = Number(i.receivedAmount || 0);
+      prev.amount += Math.max(0, net - rec);
+      map.set(key, prev);
+    }
+
+    let rows = Array.from(map.values())
+      .filter((r) => r.amount > 0)
+      .map((r) => ({
+        ...r,
+        amount: Math.round(r.amount * 100) / 100,
+      }))
+      .sort((a, b) => a.partyName.localeCompare(b.partyName));
+
+    if (q) rows = rows.filter((r) => r.partyName.toLowerCase().includes(q));
+
+    const totalAmount = Math.round(rows.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+
+    return {
+      reportKey,
+      columns: [
+        { key: "partyName", label: "Party Name." },
+        { key: "accountGroup", label: "Account Group." },
+        { key: "contactNo", label: "Contact No." },
+        { key: "amount", label: "Amount.", align: "right", currency: true },
+      ],
+      rows,
+      totalRow: {
+        count: rows.length,
+        totalAmount,
+      },
+    };
+  }
+
+  if (reportKey === "collection") {
+    const partyFilter = String(filters.party || "").trim();
+    const voucherTypeFilter = String(filters.voucherType || "All").trim();
+
+    const [bankRecs, cashRecs, partiesMeta] = await Promise.all([
+      prisma.bankVoucher.findMany({
+        where: {
+          userId,
+          isDeleted: false,
+          entryType: { in: ["Receipt", "Advance Receipt"] },
+          ...(dateRange ? { date: dateRange } : {}),
+        },
+        select: { date: true, voucherNo: true, bankBookName: true, partyName: true, entryType: true, narration: true, amount: true },
+      }),
+      prisma.cashVoucher.findMany({
+        where: {
+          userId,
+          isDeleted: false,
+          entryType: { in: ["Receipt", "Advance Receipt"] },
+          ...(dateRange ? { date: dateRange } : {}),
+        },
+        select: { date: true, voucherNo: true, cashBookName: true, partyName: true, entryType: true, narration: true, amount: true },
+      }),
+      prisma.party.findMany({
+        where: { userId, isActive: true },
+        select: { partyName: true },
+        orderBy: { partyName: "asc" },
+      }),
+    ]);
+
+    const partyOptions = Array.from(
+      new Set([
+        ...partiesMeta.map((p) => p.partyName).filter(Boolean),
+        ...bankRecs.map((v) => v.partyName).filter(Boolean),
+        ...cashRecs.map((v) => v.partyName).filter(Boolean),
+      ])
+    ).sort((a, b) => a.localeCompare(b));
+
+    let rows = [
+      ...bankRecs.map((v) => ({
+        date: v.date,
+        mode: "Bank",
+        voucherNo: String(v.voucherNo),
+        book: v.bankBookName,
+        partyName: v.partyName,
+        entryType: v.entryType,
+        narration: v.narration || "-",
+        amount: Math.round(Number(v.amount || 0) * 100) / 100,
+      })),
+      ...cashRecs.map((v) => ({
+        date: v.date,
+        mode: "Cash",
+        voucherNo: String(v.voucherNo),
+        book: v.cashBookName,
+        partyName: v.partyName,
+        entryType: v.entryType,
+        narration: v.narration || "-",
+        amount: Math.round(Number(v.amount || 0) * 100) / 100,
+      })),
+    ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+    if (partyFilter && partyFilter !== "All") {
+      rows = rows.filter((r) => r.partyName.toLowerCase() === partyFilter.toLowerCase());
+    }
+    if (voucherTypeFilter && voucherTypeFilter !== "All") {
+      if (voucherTypeFilter === "Bank" || voucherTypeFilter === "Cash") {
+        rows = rows.filter((r) => r.mode.toLowerCase() === voucherTypeFilter.toLowerCase());
+      } else {
+        rows = rows.filter((r) => r.entryType.toLowerCase() === voucherTypeFilter.toLowerCase());
+      }
+    }
+    if (q) {
+      rows = rows.filter(
+        (r) =>
+          r.partyName.toLowerCase().includes(q) ||
+          r.book.toLowerCase().includes(q) ||
+          r.narration.toLowerCase().includes(q)
+      );
+    }
+
+    const totalAmount = Math.round(rows.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+
+    return {
+      reportKey,
+      partyOptions,
+      columns: [
+        { key: "date", label: "Date.", date: true },
+        { key: "mode", label: "Mode." },
+        { key: "voucherNo", label: "Voucher No." },
+        { key: "book", label: "Book." },
+        { key: "partyName", label: "Party Name." },
+        { key: "entryType", label: "Type." },
+        { key: "narration", label: "Narration." },
+        { key: "amount", label: "Amount.", align: "right", currency: true },
+      ],
+      rows,
+      totalRow: {
+        count: rows.length,
+        totalAmount,
+      },
+    };
+  }
+
+  if (reportKey === "indirect-expense") {
+    const includeInHouse = String(filters.inHouse ?? "true") !== "false";
+    const includeJobWork = String(filters.jobWork ?? "true") !== "false";
+    const includePurchase = String(filters.purchase ?? "true") !== "false";
+
+    const [bankPays, cashPays, inventories, purchaseInvoices] = await Promise.all([
+      prisma.bankVoucher.findMany({
+        where: {
+          userId,
+          isDeleted: false,
+          entryType: { in: ["Payment", "Advanced Payment"] },
+          ...(dateRange ? { date: dateRange } : {}),
+        },
+        select: { date: true, amount: true },
+      }),
+      prisma.cashVoucher.findMany({
+        where: {
+          userId,
+          isDeleted: false,
+          entryType: { in: ["Payment", "Advanced Payment"] },
+          ...(dateRange ? { date: dateRange } : {}),
+        },
+        select: { date: true, amount: true },
+      }),
+      includeInHouse
+        ? prisma.productInventory.findMany({
+            where: {
+              userId,
+              ...(dateRange ? { updatedAt: dateRange } : {}),
+            },
+            select: { availableStock: true, updatedAt: true },
+          })
+        : Promise.resolve([]),
+      includeJobWork || includePurchase
+        ? prisma.purchaseInvoice.findMany({
+            where: {
+              userId,
+              ...(dateRange ? { invoiceDate: dateRange } : {}),
+            },
+            select: {
+              invoiceDate: true,
+              totalQuantity: true,
+              supplier: { select: { accountHead: true } },
+            },
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const toMonthInfo = (d) => {
+      const dt = new Date(d);
+      const y = dt.getUTCFullYear();
+      const m = dt.getUTCMonth();
+      const key = `${y}-${String(m + 1).padStart(2, "0")}`;
+      const label = `${dt.toLocaleString("en-US", { month: "short", timeZone: "UTC" })} ${y}`;
+      return { key, label };
+    };
+
+    const map = new Map();
+    const ensureMonth = (d) => {
+      const { key, label } = toMonthInfo(d);
+      if (!map.has(key)) {
+        map.set(key, {
+          monthKey: key,
+          month: label,
+          totalExpense: 0,
+          inHouseQty: 0,
+          jobWorkQty: 0,
+          purchaseQty: 0,
+        });
+      }
+      return map.get(key);
+    };
+
+    if (dateRange?.gte && dateRange?.lte) {
+      const cur = new Date(Date.UTC(dateRange.gte.getUTCFullYear(), dateRange.gte.getUTCMonth(), 1));
+      const end = new Date(Date.UTC(dateRange.lte.getUTCFullYear(), dateRange.lte.getUTCMonth(), 1));
+      while (cur <= end) {
+        ensureMonth(cur);
+        cur.setUTCMonth(cur.getUTCMonth() + 1);
+      }
+    }
+
+    for (const v of [...bankPays, ...cashPays]) {
+      const entry = ensureMonth(v.date);
+      entry.totalExpense += Number(v.amount || 0);
+    }
+
+    for (const inv of inventories) {
+      const entry = ensureMonth(inv.updatedAt);
+      entry.inHouseQty += Number(inv.availableStock || 0);
+    }
+
+    for (const pi of purchaseInvoices) {
+      const head = String(pi.supplier?.accountHead || "").toLowerCase();
+      const isJobWork = head.includes("job work");
+      if (isJobWork && !includeJobWork) continue;
+      if (!isJobWork && !includePurchase) continue;
+      const entry = ensureMonth(pi.invoiceDate);
+      const qty = Number(pi.totalQuantity || 0);
+      if (isJobWork) {
+        entry.jobWorkQty += qty;
+      } else {
+        entry.purchaseQty += qty;
+      }
+    }
+
+    const rows = Array.from(map.values())
+      .sort((a, b) => a.monthKey.localeCompare(b.monthKey))
+      .map((r) => {
+        const totalExpense = Math.round(r.totalExpense * 100) / 100;
+        const totalStock =
+          (includeInHouse ? r.inHouseQty : 0) +
+          (includeJobWork ? r.jobWorkQty : 0) +
+          (includePurchase ? r.purchaseQty : 0);
+        const perPcsExpense = totalStock > 0 ? Math.round((totalExpense / totalStock) * 100) / 100 : 0;
+        return {
+          monthKey: r.monthKey,
+          month: r.month,
+          totalExpense,
+          totalStock,
+          perPcsExpense,
+          inHouseQty: includeInHouse ? r.inHouseQty : 0,
+          inHouseRate: includeInHouse && r.inHouseQty > 0 ? perPcsExpense : 0,
+          jobWorkQty: includeJobWork ? r.jobWorkQty : 0,
+          jobWorkRate: includeJobWork && r.jobWorkQty > 0 ? perPcsExpense : 0,
+          purchaseQty: includePurchase ? r.purchaseQty : 0,
+          purchaseRate: includePurchase && r.purchaseQty > 0 ? perPcsExpense : 0,
+        };
+      });
+
+    return {
+      reportKey,
+      columns: [
+        { key: "month", label: "Month" },
+        { key: "totalExpense", label: "Total Expense", align: "right", currency: true },
+        { key: "totalStock", label: "Total Stock", align: "right" },
+        { key: "perPcsExpense", label: "Per Pcs Expense", align: "right", currency: true },
+      ],
+      rows,
+      totalRow: {
+        count: rows.length,
+        totalExpense: Math.round(rows.reduce((s, r) => s + r.totalExpense, 0) * 100) / 100,
+        totalStock: rows.reduce((s, r) => s + r.totalStock, 0),
+      },
+    };
+  }
+
+  // Ledger Book
+  const [allParties, allEmployees] = await Promise.all([
+    prisma.party.findMany({
+      where: { userId, isActive: true },
+      select: { id: true, partyName: true, accountCode: true, accountHead: true, openingBalance: true, balanceType: true },
+      orderBy: { partyName: "asc" },
+    }),
+    prisma.employee.findMany({
+      where: { userId, isActive: true },
+      select: { id: true, fullName: true, employeeId: true, department: true },
+      orderBy: { fullName: "asc" },
+    }),
+  ]);
+
+  const ledgerOptions = [
+    ...allParties.map((p) => ({
+      value: `party:${p.id}`,
+      label: p.partyName,
+      code: p.accountCode || "-",
+      ledgerType: p.accountHead || "Party",
+      openingBalance: Number(p.openingBalance || 0),
+      balanceType: p.balanceType || "Credit",
+    })),
+    ...allEmployees.map((e) => ({
+      value: `emp:${e.id}`,
+      label: e.fullName,
+      code: e.employeeId || "-",
+      ledgerType: "Employee",
+      openingBalance: 0,
+      balanceType: "Debit",
+    })),
+  ];
+
+  if (!ledgerKey) {
+    return {
+      reportKey,
+      ledgerOptions,
+      accountInfo: null,
+      columns: [],
+      rows: [],
+      totalRow: null,
+    };
+  }
+
+  const selectedLedger = ledgerOptions.find((l) => l.value === ledgerKey);
+  if (!selectedLedger) {
+    return {
+      reportKey,
+      ledgerOptions,
+      accountInfo: null,
+      columns: [],
+      rows: [],
+      totalRow: null,
+    };
+  }
+
+  const isEmp = selectedLedger.value.startsWith("emp:");
+  const rawId = selectedLedger.value.replace(/^(party|emp):/, "");
+  const nameLower = selectedLedger.label.trim().toLowerCase();
+  const includeTax = String(taxInvoice) !== "false";
+  const includeRetail = String(retailInvoice) !== "false";
+  const matchesInvType = (invType) => {
+    const t = String(invType || "Tax Invoice").toLowerCase();
+    if (t.includes("retail")) return includeRetail;
+    if (t.includes("tax")) return includeTax;
+    return includeTax || includeRetail;
+  };
+
+  let txns = [];
+
+  if (isEmp) {
+    await ensureRemunerationSalaryTable();
+    const [runs, bankVs, cashVs] = await Promise.all([
+      prisma.$queryRawUnsafe(
+        `SELECT "id", "endDate", "periodLabel", "items", "status"
+         FROM "RemunerationSalaryReport"
+         WHERE "userId" = $1
+         ORDER BY "endDate" ASC`,
+        userId
+      ),
+      prisma.bankVoucher.findMany({
+        where: { userId, isDeleted: false, ...(dateRange ? { date: dateRange } : {}) },
+        select: { date: true, voucherNo: true, refNo: true, entryType: true, partyName: true, narration: true, amount: true },
+      }),
+      prisma.cashVoucher.findMany({
+        where: { userId, isDeleted: false, ...(dateRange ? { date: dateRange } : {}) },
+        select: { date: true, voucherNo: true, refNo: true, entryType: true, partyName: true, narration: true, amount: true },
+      }),
+    ]);
+
+    for (const run of runs) {
+      const d = new Date(run.endDate);
+      if (dateRange?.gte && d < dateRange.gte) continue;
+      if (dateRange?.lte && d > dateRange.lte) continue;
+      const items = Array.isArray(run.items) ? run.items : [];
+      const match = items.find(
+        (it) => it.id === rawId || String(it.fullName || "").trim().toLowerCase() === nameLower
+      );
+      if (match && Number(match.netPayable || 0) > 0) {
+        txns.push({
+          date: run.endDate,
+          description: `${match.type === "salaried" ? "Salary" : "Remuneration"} ${run.periodLabel}`,
+          referenceNo: "-",
+          refNo: "",
+          credit: Math.round(Number(match.netPayable || 0) * 100) / 100,
+          debit: 0,
+          remark: "-",
+        });
+      }
+    }
+
+    for (const v of [...bankVs.map((x) => ({ ...x, mode: "Bank" })), ...cashVs.map((x) => ({ ...x, mode: "Cash" }))]) {
+      if (String(v.partyName || "").trim().toLowerCase() !== nameLower) continue;
+      const isRec = v.entryType === "Receipt" || v.entryType === "Advance Receipt";
+      txns.push({
+        date: v.date,
+        description: `${v.mode} ${v.entryType}`,
+        referenceNo: String(v.voucherNo),
+        refNo: v.refNo || "",
+        credit: isRec ? Math.round(Number(v.amount || 0) * 100) / 100 : 0,
+        debit: isRec ? 0 : Math.round(Number(v.amount || 0) * 100) / 100,
+        remark: v.narration || "-",
+      });
+    }
+  } else {
+    const [salesInvs, prodInvs, matInvs, bankVs, cashVs] = await Promise.all([
+      prisma.salesInvoice.findMany({
+        where: { userId, ...(dateRange ? { invoiceDate: dateRange } : {}) },
+        select: { invoiceDate: true, invoiceNo: true, invoiceType: true, billingPartyName: true, partyId: true, netAmount: true },
+      }),
+      prisma.purchaseInvoice.findMany({
+        where: { userId, ...(dateRange ? { invoiceDate: dateRange } : {}) },
+        select: { invoiceDate: true, invoiceNo: true, invoiceType: true, challanNo: true, billingPartyName: true, supplierId: true, netAmount: true },
+      }),
+      prisma.materialPurchaseInvoice.findMany({
+        where: { userId, ...(dateRange ? { invoiceDate: dateRange } : {}) },
+        select: { invoiceDate: true, invoiceNo: true, invoiceType: true, partyBillNo: true, supplierName: true, supplierId: true, netAmount: true },
+      }),
+      prisma.bankVoucher.findMany({
+        where: { userId, isDeleted: false, ...(dateRange ? { date: dateRange } : {}) },
+        select: { date: true, voucherNo: true, refNo: true, entryType: true, partyId: true, partyName: true, narration: true, amount: true },
+      }),
+      prisma.cashVoucher.findMany({
+        where: { userId, isDeleted: false, ...(dateRange ? { date: dateRange } : {}) },
+        select: { date: true, voucherNo: true, refNo: true, entryType: true, partyId: true, partyName: true, narration: true, amount: true },
+      }),
+    ]);
+
+    for (const i of salesInvs) {
+      const match = i.partyId === rawId || String(i.billingPartyName || "").trim().toLowerCase() === nameLower;
+      if (!match || !matchesInvType(i.invoiceType)) continue;
+      txns.push({
+        date: i.invoiceDate,
+        description: `Sales (${i.invoiceType || "Tax Invoice"})`,
+        referenceNo: i.invoiceNo,
+        refNo: "",
+        credit: 0,
+        debit: Math.round(Number(i.netAmount || 0) * 100) / 100,
+        remark: "-",
+      });
+    }
+
+    for (const i of prodInvs) {
+      const match = i.supplierId === rawId || String(i.billingPartyName || "").trim().toLowerCase() === nameLower;
+      if (!match || !matchesInvType(i.invoiceType)) continue;
+      txns.push({
+        date: i.invoiceDate,
+        description: `Purchase (${i.invoiceType || "Tax Invoice"})`,
+        referenceNo: i.invoiceNo,
+        refNo: i.challanNo || "",
+        credit: Math.round(Number(i.netAmount || 0) * 100) / 100,
+        debit: 0,
+        remark: "-",
+      });
+    }
+
+    for (const i of matInvs) {
+      const match = i.supplierId === rawId || String(i.supplierName || "").trim().toLowerCase() === nameLower;
+      if (!match || !matchesInvType(i.invoiceType)) continue;
+      txns.push({
+        date: i.invoiceDate,
+        description: `Material Purchase (${i.invoiceType || "Tax Invoice"})`,
+        referenceNo: i.invoiceNo,
+        refNo: i.partyBillNo || "",
+        credit: Math.round(Number(i.netAmount || 0) * 100) / 100,
+        debit: 0,
+        remark: "-",
+      });
+    }
+
+    for (const v of [...bankVs.map((x) => ({ ...x, mode: "Bank" })), ...cashVs.map((x) => ({ ...x, mode: "Cash" }))]) {
+      const match = v.partyId === rawId || String(v.partyName || "").trim().toLowerCase() === nameLower;
+      if (!match) continue;
+      const isRec = v.entryType === "Receipt" || v.entryType === "Advance Receipt";
+      txns.push({
+        date: v.date,
+        description: `${v.mode} ${v.entryType}`,
+        referenceNo: String(v.voucherNo),
+        refNo: v.refNo || "",
+        credit: isRec ? Math.round(Number(v.amount || 0) * 100) / 100 : 0,
+        debit: isRec ? 0 : Math.round(Number(v.amount || 0) * 100) / 100,
+        remark: v.narration || "-",
+      });
+    }
+  }
+
+  txns.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+
+  const openingSigned =
+    selectedLedger.openingBalance * (selectedLedger.balanceType === "Debit" ? -1 : 1);
+  let running = openingSigned;
+
+  const formatBalLabel = (val) => {
+    const abs = Math.abs(val).toLocaleString("en-IN", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
+    return `₹ ${abs} ${val >= 0 ? "Cr." : "Dr."}`;
+  };
+
+  const openingBalText = `₹ ${Math.abs(selectedLedger.openingBalance).toLocaleString("en-IN", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })} ${selectedLedger.balanceType === "Credit" ? "Cr." : "Dr."}`;
+
+  const rows = [
+    {
+      date: null,
+      description: "Opening Balance",
+      referenceNo: "-",
+      refNo: "-",
+      credit: 0,
+      debit: 0,
+      balanceText: formatBalLabel(running),
+      remark: "-",
+    },
+    ...txns.map((t) => {
+      running = Math.round((running + t.credit - t.debit) * 100) / 100;
+      return {
+        ...t,
+        balanceText: formatBalLabel(running),
+      };
+    }),
+  ];
+
+  const totalCredit = Math.round(txns.reduce((s, r) => s + r.credit, 0) * 100) / 100;
+  const totalDebit = Math.round(txns.reduce((s, r) => s + r.debit, 0) * 100) / 100;
+
+  return {
+    reportKey,
+    ledgerOptions,
+    accountInfo: {
+      accountName: selectedLedger.label,
+      accountCode: selectedLedger.code,
+      ledgerType: selectedLedger.ledgerType,
+      openingBalanceText: openingBalText,
+    },
+    columns: [],
+    rows,
+    totalRow: {
+      count: rows.length,
+      totalCredit,
+      totalDebit,
+    },
   };
 };
