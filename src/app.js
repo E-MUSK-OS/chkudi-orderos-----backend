@@ -23,7 +23,6 @@ const allowedOrigins = [
   "http://127.0.0.1:3000",
   "https://netuorderos.io",
   "https://www.netuorderos.io",
-  "https://chkudi-orderos-frontend.vercel.app",
 ];
 
 if (process.env.FRONTEND_URL && !allowedOrigins.includes(process.env.FRONTEND_URL)) {

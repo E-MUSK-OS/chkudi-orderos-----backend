@@ -159,6 +159,14 @@ export const getCsrfCookieOptions = (req) => {
 
 export const readRememberMeCookieFromReq = (req) => {
   if (!req?.cookies) return null;
+  // When a shared domain is active, prefer domain-scoped remember_me over legacy host-only __Host-remember_me
+  if (getEffectiveCookieDomain(req)) {
+    return (
+      req.cookies["remember_me"] ||
+      req.cookies["__Host-remember_me"] ||
+      null
+    );
+  }
   return (
     req.cookies["__Host-remember_me"] ||
     req.cookies["remember_me"] ||
@@ -168,6 +176,10 @@ export const readRememberMeCookieFromReq = (req) => {
 
 export const readCsrfCookieFromReq = (req) => {
   if (!req?.cookies) return null;
+  // When a shared domain is active, prefer domain-scoped csrf_token over legacy host-only __Host-csrf
+  if (getEffectiveCookieDomain(req)) {
+    return req.cookies["csrf_token"] || req.cookies["__Host-csrf"] || null;
+  }
   return req.cookies["__Host-csrf"] || req.cookies["csrf_token"] || null;
 };
 
@@ -176,10 +188,24 @@ export const AUTH_TOKEN_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export const setAuthCookies = (req, res, { accessToken, refreshToken } = {}) => {
   if (!res || typeof res.cookie !== "function") return;
   const opts = getRememberMeCookieOptions(req, AUTH_TOKEN_MAX_AGE_MS);
+  // Clear any legacy host-only cookies so they cannot shadow domain-scoped cookies
+  const hostOnlyClearOpts = opts.domain
+    ? (() => {
+        const { domain: _ignored, maxAge: _maxAge, ...rest } = opts;
+        return { ...rest, expires: new Date(0) };
+      })()
+    : null;
+
   if (accessToken) {
+    if (hostOnlyClearOpts && typeof res.clearCookie === "function") {
+      res.clearCookie("accessToken", hostOnlyClearOpts);
+    }
     res.cookie("accessToken", accessToken, opts);
   }
   if (refreshToken) {
+    if (hostOnlyClearOpts && typeof res.clearCookie === "function") {
+      res.clearCookie("refreshToken", hostOnlyClearOpts);
+    }
     res.cookie("refreshToken", refreshToken, opts);
   }
 };
@@ -189,4 +215,9 @@ export const clearAuthCookies = (req, res) => {
   const clearOpts = getClearRememberMeCookieOptions(req);
   res.clearCookie("accessToken", clearOpts);
   res.clearCookie("refreshToken", clearOpts);
+  if (clearOpts.domain) {
+    const { domain: _ignored, ...hostOnlyClearOpts } = clearOpts;
+    res.clearCookie("accessToken", hostOnlyClearOpts);
+    res.clearCookie("refreshToken", hostOnlyClearOpts);
+  }
 };

@@ -6,7 +6,6 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:3000",
   "https://netuorderos.io",
   "https://www.netuorderos.io",
-  "https://chkudi-orderos-frontend.vercel.app",
 ];
 
 /**

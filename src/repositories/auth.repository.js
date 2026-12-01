@@ -2,9 +2,14 @@ import prisma from "../config/prisma.js";
 import { sendOtpService } from "../services/auth.service.js";
 
 export const findUserByEmail = async (email) => {
-  return prisma.user.findUnique({
+  const cleanEmail = String(email || "").trim();
+  if (!cleanEmail) return null;
+  return prisma.user.findFirst({
     where: {
-      email,
+      email: {
+        equals: cleanEmail,
+        mode: "insensitive",
+      },
     },
     include: {
       userMapping: {

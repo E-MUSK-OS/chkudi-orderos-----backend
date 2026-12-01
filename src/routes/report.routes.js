@@ -11,6 +11,8 @@ import {
   getProfitLossReport,
   getPurchaseAccountReport,
   getSalesAccountReport,
+  getSalesStockForecastingReport,
+  getProductRateReport,
 } from "../controllers/report.controller.js";
 
 const router = express.Router();
@@ -25,5 +27,7 @@ router.get("/account/tally-export", verifyJWT, getTallyExportReport);
 router.get("/account/profit-loss", verifyJWT, getProfitLossReport);
 router.get("/account/purchase-report", verifyJWT, getPurchaseAccountReport);
 router.get("/account/sales-report", verifyJWT, getSalesAccountReport);
+router.get("/sales/stock-forecasting", verifyJWT, getSalesStockForecastingReport);
+router.get("/sales/product-sales-rate", verifyJWT, getProductRateReport);
 
 export default router;

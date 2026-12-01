@@ -7,9 +7,10 @@ export const createOtp = async (data) => {
 };
 
 export const findOtp = async ({ email, otp, purpose }) => {
+  const cleanEmail = String(email || "").trim();
   return prisma.emailOtp.findFirst({
     where: {
-      email,
+      email: { equals: cleanEmail, mode: "insensitive" },
       otp,
       purpose,
     },
@@ -25,9 +26,10 @@ export const deleteOtp = async (id) => {
 };
 
 export const deleteOldOtps = async ({ email, purpose }) => {
+  const cleanEmail = String(email || "").trim();
   return prisma.emailOtp.deleteMany({
     where: {
-      email,
+      email: { equals: cleanEmail, mode: "insensitive" },
       purpose,
     },
   });
@@ -44,9 +46,10 @@ export const deleteExpiredOtps = async () => {
 };
 
 export const countRecentOtps = async ({ email, purpose, from }) => {
+  const cleanEmail = String(email || "").trim();
   return prisma.emailOtp.count({
     where: {
-      email,
+      email: { equals: cleanEmail, mode: "insensitive" },
       purpose,
       createdAt: {
         gte: from,

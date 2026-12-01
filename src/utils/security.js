@@ -1,8 +1,8 @@
 import crypto from "crypto";
 
-// Validated bcrypt hash for constant-time timing parity when email does not exist
+// Validated 60-char bcrypt hash for constant-time timing parity when email does not exist
 export const DUMMY_BCRYPT_HASH =
-  "$2b$10$CwTycUXWue0Thq9StjUM0uJ8uT8gE/3fH6Z8k8L9nG2mQvP5Q2G";
+  "$2b$10$sMjGRjDD5Q0wY/BBBc8hEORlq.uBSVcNwBAYcIlNe2KE6u/RieRfu";
 
 const COOKIE_TOKEN_REGEX = /^[A-Za-z0-9_-]{16,32}:[A-Za-z0-9_-]{40,64}$/;
 

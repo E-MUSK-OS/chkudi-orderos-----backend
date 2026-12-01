@@ -91,16 +91,29 @@ export const formatAuthUserResponse = (user) => ({
 
 export const clearRememberMeCookie = (req, res) => {
   const clearOpts = getClearRememberMeCookieOptions(req);
-  res.clearCookie("__Host-remember_me", clearOpts);
   res.clearCookie("remember_me", clearOpts);
+  if (clearOpts.domain) {
+    const { domain: _ignored, ...hostOnlyClearOpts } = clearOpts;
+    res.clearCookie("__Host-remember_me", hostOnlyClearOpts);
+    res.clearCookie("remember_me", hostOnlyClearOpts);
+  } else {
+    res.clearCookie("__Host-remember_me", clearOpts);
+  }
 };
 
 export const setRememberMeCookie = (req, res, selector, validator, maxAgeMs) => {
   res.setHeader("Cache-Control", "no-store, private");
+  const opts = getRememberMeCookieOptions(req, maxAgeMs);
+  if (opts.domain && typeof res.clearCookie === "function") {
+    const { domain: _ignored, maxAge: _maxAge, ...hostOnlyOpts } = opts;
+    const hostOnlyClearOpts = { ...hostOnlyOpts, expires: new Date(0) };
+    res.clearCookie("__Host-remember_me", hostOnlyClearOpts);
+    res.clearCookie("remember_me", hostOnlyClearOpts);
+  }
   res.cookie(
     getRememberMeCookieName(req),
     `${selector}:${validator}`,
-    getRememberMeCookieOptions(req, maxAgeMs)
+    opts
   );
 };
 

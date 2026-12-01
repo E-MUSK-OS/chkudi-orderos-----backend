@@ -1,3 +1,7 @@
+import {
+  getSalesStockForecastingRepo,
+  getProductRateReportRepo,
+} from "../repositories/salesReport.repository.js";
 import { getAmazonReportRepo } from "../repositories/report.repository.js";
 import {
   getRemunerationSalaryReportRepo,
@@ -41,3 +45,9 @@ export const getPurchaseAccountReportService = async (userId, filters) =>
 
 export const getSalesAccountReportService = async (userId, filters) =>
   getSalesAccountReportRepo(userId, filters);
+
+export const getSalesStockForecastingService = async (userId, filters) =>
+  getSalesStockForecastingRepo(userId, filters);
+
+export const getProductRateReportService = async (userId, filters) =>
+  getProductRateReportRepo(userId, filters);

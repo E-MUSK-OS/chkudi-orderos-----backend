@@ -192,6 +192,7 @@ export const logout = async (req, res) => {
       message: "Logout successful",
     });
   } catch (error) {
+    clearAuthCookies(req, res);
     if (error instanceof ZodError) {
       return res.status(400).json({
         success: false,
@@ -223,6 +224,7 @@ export const refreshToken = async (req, res) => {
       data: tokens,
     });
   } catch (error) {
+    clearAuthCookies(req, res);
     if (error instanceof ZodError) {
       return res.status(400).json({
         success: false,

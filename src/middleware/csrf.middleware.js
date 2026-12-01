@@ -1,6 +1,7 @@
 import {
   getCsrfCookieName,
   getCsrfCookieOptions,
+  getEffectiveCookieDomain,
   readCsrfCookieFromReq,
 } from "../config/rememberMe.config.js";
 import {
@@ -13,7 +14,6 @@ const DEFAULT_ALLOWED_ORIGINS = [
   "http://127.0.0.1:3000",
   "https://netuorderos.io",
   "https://www.netuorderos.io",
-  "https://chkudi-orderos-frontend.vercel.app",
 ];
 
 export const isAllowedOrigin = (origin) => {
@@ -31,10 +31,17 @@ export const isAllowedOrigin = (origin) => {
 };
 
 export const issueCsrfTokenController = (req, res) => {
-  let token = readCsrfCookieFromReq(req);
+  const cookieOpts = getCsrfCookieOptions(req);
+  const hasDomain = Boolean(getEffectiveCookieDomain(req));
+  if (hasDomain && typeof res.clearCookie === "function") {
+    const { domain: _ignored, maxAge: _maxAge, ...hostOnlyOpts } = cookieOpts;
+    res.clearCookie("__Host-csrf", { ...hostOnlyOpts, expires: new Date(0) });
+  }
+
+  let token = hasDomain ? req.cookies?.["csrf_token"] || null : readCsrfCookieFromReq(req);
   if (!token) {
     token = generateCsrfToken();
-    res.cookie(getCsrfCookieName(req), token, getCsrfCookieOptions(req));
+    res.cookie(getCsrfCookieName(req), token, cookieOpts);
   }
   res.setHeader("Cache-Control", "no-store");
   return res.status(200).json({

@@ -3,7 +3,6 @@ import {
   findUserByEmail,
   createUser,
   createRefreshToken,
-  deleteRefreshTokensByUserId,
   deleteRefreshToken,
   findRefreshToken,
   findUserProfileById,
@@ -31,7 +30,11 @@ import {
   deleteOtp,
 } from "../repositories/otp.repository.js";
 import { DUMMY_BCRYPT_HASH } from "../utils/security.js";
-import { markSessionStepUp, revokeUserSession } from "../repositories/rememberMe.repository.js";
+import {
+  findActiveUserSession,
+  markSessionStepUp,
+  revokeUserSession,
+} from "../repositories/rememberMe.repository.js";
 import { readRememberMeCookieFromReq } from "../config/rememberMe.config.js";
 import {
   clearRememberMeCookie,
@@ -49,7 +52,8 @@ export const signupService = async ({
   password,
   confirmPassword,
 }) => {
-  const existingUser = await findUserByEmail(email);
+  const normalizedEmail = String(email || "").trim().toLowerCase();
+  const existingUser = await findUserByEmail(normalizedEmail);
 
   if (existingUser) {
     throw new Error("Email already registered");
@@ -60,68 +64,14 @@ export const signupService = async ({
   const username = await generateUniqueUsername(fullName);
 
   const user = await createUser({
-    fullName,
-    email,
+    fullName: String(fullName || "").trim(),
+    email: normalizedEmail,
     username,
     password: hashedPassword,
   });
 
-  const payload = {
-    id: user.id,
-    email: user.email,
-    role: user.role,
-  };
-
-  const accessToken = generateAccessToken(payload);
-  const refreshToken = generateRefreshToken(payload);
-
-  const expiresAt = new Date();
-
-  expiresAt.setDate(expiresAt.getDate() + 7);
-
-  await createRefreshToken({
-    token: refreshToken,
-    userId: user.id,
-    expiresAt,
-  });
-
   return {
-    user: {
-      id: user.id,
-      fullName: user.fullName,
-      username: user.username,
-      email: user.email,
-      phone: user.phone || null,
-      avatar: user.avatar || null,
-      dob: user.dob || null,
-      gender: user.gender || null,
-      departments: user.departments || user.userMapping?.departments || [],
-      companies: user.companies || user.userMapping?.companies || [],
-      role: user.role,
-      rights: user.rights || null,
-      allowedPages:
-        user.allowedPages && user.allowedPages.length > 0
-          ? user.allowedPages
-          : user.userMapping?.allowedPages || [],
-      userMapping: user.userMapping
-        ? {
-            ...user.userMapping,
-            allowedPages:
-              user.allowedPages && user.allowedPages.length > 0
-                ? user.allowedPages
-                : user.userMapping?.allowedPages || [],
-            superAdmin:
-              user.userMapping.superAdmin ||
-              (user.userMapping.admin?.role === "SUPERADMIN" ? user.userMapping.admin : null),
-            admin:
-              user.role === "ADMIN" && user.userMapping.admin?.role === "SUPERADMIN"
-                ? null
-                : user.userMapping.admin,
-          }
-        : null,
-    },
-    accessToken,
-    refreshToken,
+    user: formatAuthUserResponse(user),
   };
 };
 
@@ -174,16 +124,18 @@ export const loginService = async ({ email, password, remember = false, req = nu
     };
   }
 
-  await deleteRefreshTokensByUserId(user.id);
-
   const { accessToken, refreshToken } = await issueSessionForUser({
     user,
     authMethod: "PASSWORD",
     req,
   });
 
-  if (req && res && !remember) {
-    clearRememberMeCookie(req, res);
+  if (req && res && !remember && rawRememberCookie) {
+    await revokeCurrentRememberMeForLogout({
+      rawCookie: rawRememberCookie,
+      req,
+      res,
+    });
   }
 
   return {
@@ -239,8 +191,6 @@ export const verifyLoginOtpService = async ({
   }
 
   await deleteOtp(savedOtp.id);
-  await deleteRefreshTokensByUserId(user.id);
-
   const { accessToken, refreshToken } = await issueSessionForUser({
     user,
     authMethod: "PASSWORD",
@@ -280,10 +230,6 @@ export const resendLoginOtpService = async ({ otpChallengeToken }) => {
 
 export const logoutService = async (refreshToken, options = {}) => {
   const { rawRememberCookie = null, sessionId = null, req = null, res = null } = options;
-
-  if (!refreshToken && !rawRememberCookie && !sessionId) {
-    throw new Error("Refresh token is required");
-  }
 
   if (refreshToken) {
     try {
@@ -336,12 +282,12 @@ export const stepUpAuthService = async ({ userId, sessionId, password, req }) =>
     };
   }
 
-  const { accessToken } = await issueSessionForUser({
+  const { accessToken, refreshToken } = await issueSessionForUser({
     user: fullUser,
     authMethod: "PASSWORD",
     req,
   });
-  return { accessToken };
+  return { accessToken, refreshToken };
 };
 
 export const refreshTokenService = async (refreshToken) => {
@@ -349,7 +295,7 @@ export const refreshTokenService = async (refreshToken) => {
     throw new Error("Refresh token is required");
   }
 
-  verifyRefreshToken(refreshToken);
+  const decoded = verifyRefreshToken(refreshToken);
 
   const savedToken = await findRefreshToken(refreshToken);
 
@@ -357,15 +303,54 @@ export const refreshTokenService = async (refreshToken) => {
     throw new Error("Invalid refresh token");
   }
 
-  const payload = {
-    id: savedToken.user.id,
-    email: savedToken.user.email,
-    role: savedToken.user.role,
+  if (savedToken.expiresAt && savedToken.expiresAt < new Date()) {
+    await deleteRefreshToken(refreshToken);
+    throw new Error("Refresh token expired");
+  }
+
+  const user = savedToken.user;
+  if (!user || !user.isActive || user.isLocked) {
+    await deleteRefreshToken(refreshToken);
+    throw new Error("Account unavailable");
+  }
+
+  if ((user.tokenVersion ?? 1) !== (decoded.tokenVersion ?? 1)) {
+    await deleteRefreshToken(refreshToken);
+    throw new Error("Session has been invalidated. Please sign in again.");
+  }
+
+  let authMethod = "PASSWORD";
+  if (decoded.sid) {
+    const activeSession = await findActiveUserSession(decoded.sid);
+    if (!activeSession || activeSession.userId !== user.id) {
+      await deleteRefreshToken(refreshToken);
+      throw new Error("Session expired or revoked. Please sign in again.");
+    }
+    authMethod = activeSession.authMethod || "PASSWORD";
+  }
+
+  const accessPayload = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion ?? 1,
+    ...(decoded.sid ? { sid: decoded.sid, authMethod } : {}),
   };
 
-  const newAccessToken = generateAccessToken(payload);
+  const refreshPayload = {
+    id: user.id,
+    email: user.email,
+    role: user.role,
+    tokenVersion: user.tokenVersion ?? 1,
+    ...(decoded.sid ? { sid: decoded.sid } : {}),
+  };
 
-  const newRefreshToken = generateRefreshToken(payload);
+  const newAccessToken = generateAccessToken(
+    accessPayload,
+    authMethod === "REMEMBER_ME" ? { expiresIn: "1h" } : undefined
+  );
+
+  const newRefreshToken = generateRefreshToken(refreshPayload);
 
   await deleteRefreshToken(refreshToken);
 
@@ -375,7 +360,7 @@ export const refreshTokenService = async (refreshToken) => {
 
   await createRefreshToken({
     token: newRefreshToken,
-    userId: savedToken.user.id,
+    userId: user.id,
     expiresAt,
   });
 
@@ -423,10 +408,11 @@ export const sendOtpService = async ({ email, purpose }) => {
     throw new Error("User not found");
   }
 
+  const normalizedEmail = String(user.email || email).trim().toLowerCase();
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
 
   const otpCount = await countRecentOtps({
-    email,
+    email: normalizedEmail,
     purpose,
     from: oneHourAgo,
   });
@@ -436,7 +422,7 @@ export const sendOtpService = async ({ email, purpose }) => {
   }
 
   await deleteOldOtps({
-    email,
+    email: normalizedEmail,
     purpose,
   });
 
@@ -445,7 +431,7 @@ export const sendOtpService = async ({ email, purpose }) => {
   const expiresAt = new Date(Date.now() + 5 * 60 * 1000);
 
   await createOtp({
-    email,
+    email: normalizedEmail,
     otp,
     purpose,
     expiresAt,
@@ -453,7 +439,7 @@ export const sendOtpService = async ({ email, purpose }) => {
   });
 
   await sendMail({
-    to: email,
+    to: user.email,
 
     subject:
       purpose === "LOGIN_VERIFICATION"
