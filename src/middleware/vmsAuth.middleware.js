@@ -1,24 +1,31 @@
 import { verifyAccessToken } from "../utils/jwt.js";
 import { findUserById } from "../repositories/auth.repository.js";
 import { findOperatorById } from "../repositories/operatorAuth.repository.js";
+import { findActiveUserSession } from "../repositories/rememberMe.repository.js";
 import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
 
 /**
  * Unified authentication middleware for VMS endpoints.
- * Supports both standard User JWT tokens (Admin) and Operator JWT tokens.
+ * Supports both standard User JWT tokens (Admin, via Bearer header or HttpOnly cookie) and Operator JWT tokens.
  */
 export const verifyVmsAuth = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
+    const headerToken =
+      authHeader && authHeader.startsWith("Bearer ")
+        ? authHeader.split(" ")[1]
+        : null;
+    const cookieToken =
+      req.cookies?.accessToken || req.cookies?.operatorAccessToken || null;
+    const token = headerToken || cookieToken;
 
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    if (!token) {
       return res.status(401).json({
         success: false,
         message: "Authentication token is required.",
       });
     }
 
-    const token = authHeader.split(" ")[1];
     const decoded = verifyAccessToken(token);
 
     if (decoded.type === "operator") {
@@ -88,6 +95,26 @@ export const verifyVmsAuth = async (req, res, next) => {
       });
     }
 
+    // Enforce global tokenVersion invalidation (e.g. password reset / logout all)
+    if ((user.tokenVersion ?? 1) !== (decoded.tokenVersion ?? 1)) {
+      return res.status(401).json({
+        success: false,
+        message: "Session has been invalidated. Please sign in again.",
+      });
+    }
+
+    // Verify server-side session when session ID claim is present
+    let activeSession = null;
+    if (decoded.sid) {
+      activeSession = await findActiveUserSession(decoded.sid);
+      if (!activeSession || activeSession.userId !== user.id) {
+        return res.status(401).json({
+          success: false,
+          message: "Session expired or revoked. Please sign in again.",
+        });
+      }
+    }
+
     // Method 1: Middleware-Level Workspace Resolution
     const superAdminId = resolveWorkspaceSuperAdminId(user);
     const originalUserId = user.id;
@@ -95,6 +122,9 @@ export const verifyVmsAuth = async (req, res, next) => {
     req.workspaceId = superAdminId;
     req.userId = superAdminId;
     req.actualUserId = originalUserId;
+    req.sessionId = decoded.sid || null;
+    req.authMethod = activeSession?.authMethod || decoded.authMethod || "PASSWORD";
+    req.userSession = activeSession;
 
     req.user = {
       ...user,

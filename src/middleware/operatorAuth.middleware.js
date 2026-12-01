@@ -6,15 +6,20 @@ import { findOperatorById } from "../repositories/operatorAuth.repository.js";
 export const verifyOperatorJWT = async (req, res, next) => {
   try {
     const authHeader = req.headers.authorization;
+    const headerToken =
+      authHeader && authHeader.startsWith("Bearer ")
+        ? authHeader.split(" ")[1]
+        : null;
+    const cookieToken =
+      req.cookies?.operatorAccessToken || req.cookies?.accessToken || null;
+    const token = headerToken || cookieToken;
 
-    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+    if (!token) {
       return res.status(401).json({
         success: false,
         message: "Access token is required.",
       });
     }
-
-    const token = authHeader.split(" ")[1];
 
     const decoded = verifyAccessToken(token);
 
