@@ -150,7 +150,7 @@ export const getOrderDeskLotsRepo = async (
     where.productSku = { contains: String(productSku).trim(), mode: "insensitive" };
   }
 
-  const [lots, allLots] = await Promise.all([
+  const [lots, allLots, products, variants] = await Promise.all([
     prisma.materialOrderDeskLot.findMany({
       where,
       include: { requirements: true },
@@ -160,13 +160,31 @@ export const getOrderDeskLotsRepo = async (
       where: { userId },
       select: { masterSku: true, productSku: true },
     }),
+    prisma.product.findMany({
+      where: { userId, isActive: true },
+      select: { masterSku: true },
+    }),
+    prisma.productVariant.findMany({
+      where: { product: { userId, isActive: true } },
+      select: { variantSku: true },
+    }),
   ]);
 
   const masterSkus = Array.from(
-    new Set(allLots.map((l) => l.masterSku).filter(Boolean))
+    new Set(
+      [
+        ...allLots.map((l) => l.masterSku),
+        ...products.map((p) => p.masterSku),
+      ].filter(Boolean)
+    )
   ).sort();
   const productSkus = Array.from(
-    new Set(allLots.map((l) => l.productSku).filter(Boolean))
+    new Set(
+      [
+        ...allLots.map((l) => l.productSku),
+        ...variants.map((v) => v.variantSku),
+      ].filter(Boolean)
+    )
   ).sort();
 
   return {

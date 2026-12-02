@@ -60,6 +60,9 @@ import reportRoutes from "./report.routes.js";
 import courierPartnerRoutes from "./courierPartner.routes.js";
 import taxClassRoutes from "./taxClass.routes.js";
 import rackStructureRoutes from "./rackStructure.routes.js";
+import dictionaryRoutes from "./dictionary.routes.js";
+import marketplacePolicyRoutes from "./marketplacePolicy.routes.js";
+import sellerDiscountRoutes from "./sellerDiscount.routes.js";
 
 const router = Router();
 
@@ -130,5 +133,8 @@ router.use("/reports", reportRoutes);
 router.use("/courier-partners", courierPartnerRoutes);
 router.use("/tax-class", taxClassRoutes);
 router.use("/rack-structures", rackStructureRoutes);
+router.use("/dictionary", dictionaryRoutes);
+router.use("/marketplace-policies", marketplacePolicyRoutes);
+router.use("/seller-discounts", sellerDiscountRoutes);
 
 export default router;

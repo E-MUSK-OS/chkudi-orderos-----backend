@@ -120,6 +120,7 @@ model User {
   productTaxClasses         ProductTaxClass[]
   serviceTdsItems           ServiceTds[]
   rackStructures            RackStructure[]
+  dictionaryEntries         DictionaryEntry[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -3063,4 +3064,20 @@ model RackStructure {
   @@index([userId, isDeleted])
   @@index([userId, rackAddress])
   @@index([userId, code])
+}
+
+model DictionaryEntry {
+  id           String   @id @default(cuid())
+  userId       String
+  type         String   // "PINCODE_STATE" | "MARKETPLACE_PREFIX" | "AMAZON_PAYMENT_DESC" | "MARKETPLACE_COMMISSION_PARTICULAR" | "OC_MARKETPLACE_STATE"
+  key1         String
+  value1       String
+  value2       String?
+  numericValue Float?   @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
 }
