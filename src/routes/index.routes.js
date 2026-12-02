@@ -57,6 +57,9 @@ import bankVoucherRoutes from "./bankVoucher.routes.js";
 import journalVoucherRoutes from "./journalVoucher.routes.js";
 import cashVoucherRoutes from "./cashVoucher.routes.js";
 import reportRoutes from "./report.routes.js";
+import courierPartnerRoutes from "./courierPartner.routes.js";
+import taxClassRoutes from "./taxClass.routes.js";
+import rackStructureRoutes from "./rackStructure.routes.js";
 
 const router = Router();
 
@@ -124,5 +127,8 @@ router.use("/bank-vouchers", bankVoucherRoutes);
 router.use("/journal-vouchers", journalVoucherRoutes);
 router.use("/cash-vouchers", cashVoucherRoutes);
 router.use("/reports", reportRoutes);
+router.use("/courier-partners", courierPartnerRoutes);
+router.use("/tax-class", taxClassRoutes);
+router.use("/rack-structures", rackStructureRoutes);
 
 export default router;
