@@ -66,6 +66,8 @@ import rackStructureRoutes from "./rackStructure.routes.js";
 import dictionaryRoutes from "./dictionary.routes.js";
 import marketplacePolicyRoutes from "./marketplacePolicy.routes.js";
 import sellerDiscountRoutes from "./sellerDiscount.routes.js";
+import productionTargetRoutes from "./productionTarget.routes.js";
+import stockTransferOrderRoutes from "./stockTransferOrder.routes.js";
 
 const router = Router();
 
@@ -142,5 +144,7 @@ router.use("/rack-structures", rackStructureRoutes);
 router.use("/dictionary", dictionaryRoutes);
 router.use("/marketplace-policies", marketplacePolicyRoutes);
 router.use("/seller-discounts", sellerDiscountRoutes);
+router.use("/production-targets", productionTargetRoutes);
+router.use("/stock-transfer-orders", stockTransferOrderRoutes);
 
 export default router;
