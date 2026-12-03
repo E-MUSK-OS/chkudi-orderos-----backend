@@ -121,6 +121,9 @@ model User {
   serviceTdsItems           ServiceTds[]
   rackStructures            RackStructure[]
   dictionaryEntries         DictionaryEntry[]
+  materialIssueNotes        MaterialIssueNote[]
+  materialReturnNotes       MaterialReturnNote[]
+  qualityChecks             QualityCheck[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -1336,6 +1339,8 @@ model Party {
   journalCreditVouchers    JournalVoucher[] @relation("JournalCreditParty")
   journalDebitVouchers     JournalVoucher[] @relation("JournalDebitParty")
   cashVouchers             CashVoucher[]
+  materialIssueNotes       MaterialIssueNote[]
+  materialReturnNotes      MaterialReturnNote[]
 
   @@unique([userId, partyName])
   @@index([userId])
@@ -3080,4 +3085,170 @@ model DictionaryEntry {
   user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, type])
+}
+
+// ==================================================================================
+// ======================== MATERIAL ISSUE NOTE (MIN) MODELS ========================
+// ==================================================================================
+
+model MaterialIssueNote {
+  id            String                  @id @default(cuid())
+  userId        String
+  minNo         String
+  issueDate     DateTime                @default(now())
+  department    String?
+  lotDetails    Json?                   @default("[]")
+  refNo         String?
+  refMaster     String?
+  mioNo         String?
+  partyId       String?
+  partyName     String?
+  partyMobile   String?
+  partyAddress  String?
+  partyGst      String?
+  preparedBy    String?
+  issuedBy      String?
+  checkedBy     String?
+  totalIssueQty Float                   @default(0)
+  totalAmount   Float                   @default(0)
+  remarks       String?
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  user          User                    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  party         Party?                  @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  items         MaterialIssueNoteItem[]
+
+  @@unique([userId, minNo])
+  @@index([userId])
+  @@index([minNo])
+  @@index([issueDate])
+  @@index([department])
+  @@index([partyName])
+}
+
+model MaterialIssueNoteItem {
+  id                  String            @id @default(cuid())
+  minId               String
+  itemNo              Int               @default(1)
+  materialId          String?
+  sku                 String
+  materialName        String?
+  unit                String?           @default("Kg")
+  realStock           Float             @default(0)
+  availableStock      Float             @default(0)
+  partyAvailableStock Float             @default(0)
+  orderQty            Float             @default(0)
+  issueQty            Float             @default(0)
+  rate                Float             @default(0)
+  amount              Float             @default(0)
+  takaDetails         Json?             @default("[]")
+  assessment          Json?             @default("{}")
+  createdAt           DateTime          @default(now())
+  updatedAt           DateTime          @updatedAt
+  min                 MaterialIssueNote @relation(fields: [minId], references: [id], onDelete: Cascade)
+
+  @@index([minId])
+  @@index([sku])
+}
+
+model MaterialReturnNote {
+  id             String                   @id @default(cuid())
+  userId         String
+  mrnNo          String
+  returnDate     DateTime                 @default(now())
+  department     String?
+  lotDetails     Json?                    @default("[]")
+  partyId        String?
+  partyName      String?
+  partyMobile    String?
+  partyAddress   String?
+  partyGst       String?
+  preparedBy     String?
+  checkedBy      String?
+  totalReturnQty Float                    @default(0)
+  totalAmount    Float                    @default(0)
+  remarks        String?
+  createdAt      DateTime                 @default(now())
+  updatedAt      DateTime                 @updatedAt
+  user           User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  party          Party?                   @relation(fields: [partyId], references: [id], onDelete: SetNull)
+  items          MaterialReturnNoteItem[]
+
+  @@unique([userId, mrnNo])
+  @@index([userId])
+  @@index([mrnNo])
+  @@index([returnDate])
+  @@index([department])
+  @@index([partyName])
+}
+
+model MaterialReturnNoteItem {
+  id            String             @id @default(cuid())
+  mrnId         String
+  itemNo        Int                @default(1)
+  materialId    String?
+  sku           String
+  materialName  String?
+  unit          String?            @default("Kg")
+  issuedQty     Float              @default(0)
+  returnQty     Float              @default(0)
+  rate          Float              @default(0)
+  amount        Float              @default(0)
+  width         Float              @default(0)
+  gsm           Float              @default(0)
+  takaDetails   Json?              @default("[]")
+  basketDetails Json?              @default("[]")
+  basketEnabled Boolean            @default(false)
+  createdAt     DateTime           @default(now())
+  updatedAt     DateTime           @updatedAt
+  mrn           MaterialReturnNote @relation(fields: [mrnId], references: [id], onDelete: Cascade)
+
+  @@index([mrnId])
+  @@index([sku])
+}
+
+model QualityCheck {
+  id           String   @id @default(cuid())
+  userId       String
+  qcNo         String
+  qcDate       DateTime @default(now())
+  status       String   @default("COMPLETED")
+  source       String   @default("Purchase")
+  sourceId     String?
+  takaNo       String
+  barcode      String?
+  materialId   String?
+  sku          String
+  color        String?
+  category     String?  @default("Fabric")
+  unit         String?  @default("MTR")
+  partyName    String?
+  refNo        String?
+  refDate      DateTime?
+  qcType       String   @default("Reduce")
+  originalQty  Float    @default(0)
+  originalRate Float    @default(0)
+  passedQty    Float    @default(0)
+  failedQty    Float    @default(0)
+  shortQty     Float    @default(0)
+  rejectQty    Float    @default(0)
+  finalRate    Float    @default(0)
+  width        Float    @default(0)
+  gsm          Float    @default(0)
+  splitDetails Json?    @default("[]")
+  preparedBy   String?
+  checkedBy    String?
+  remarks      String?
+  isIssued     Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, qcNo])
+  @@index([userId])
+  @@index([status])
+  @@index([source])
+  @@index([takaNo])
+  @@index([refNo])
+  @@index([qcDate])
 }
