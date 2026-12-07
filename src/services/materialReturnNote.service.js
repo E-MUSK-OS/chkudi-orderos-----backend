@@ -17,6 +17,13 @@ export const getNextMrnNoService = async (userId) => {
 };
 
 export const createMrnService = async (userId, payload) => {
+  const hasParty = Boolean(
+    (payload?.partyId && String(payload.partyId).trim()) ||
+      (payload?.partyName && String(payload.partyName).trim())
+  );
+  if (!hasParty) {
+    throw new AppError("Party Name is required.", 400);
+  }
   if (!payload || !Array.isArray(payload.items) || payload.items.length === 0) {
     throw new AppError("At least one material item is required.", 400);
   }
