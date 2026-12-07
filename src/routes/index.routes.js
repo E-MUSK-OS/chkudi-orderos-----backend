@@ -73,6 +73,11 @@ import sellerDiscountRoutes from "./sellerDiscount.routes.js";
 import productionTargetRoutes from "./productionTarget.routes.js";
 import stockTransferOrderRoutes from "./stockTransferOrder.routes.js";
 import userHistoryRoutes from "./userHistory.routes.js";
+import materialIssueOrderRoutes from "./materialIssueOrder.routes.js";
+import cuttingOrderRoutes from "./cuttingOrder.routes.js";
+import cuttingLayerReturnRoutes from "./cuttingLayerReturn.routes.js";
+import cuttingReturnRoutes from "./cuttingReturn.routes.js";
+import cuttingStatusRoutes from "./cuttingStatus.routes.js";
 
 const router = Router();
 
@@ -156,5 +161,10 @@ router.use("/seller-discounts", sellerDiscountRoutes);
 router.use("/production-targets", productionTargetRoutes);
 router.use("/stock-transfer-orders", stockTransferOrderRoutes);
 router.use("/user-history", userHistoryRoutes);
+router.use("/material-issue-orders", materialIssueOrderRoutes);
+router.use("/cutting-orders", cuttingOrderRoutes);
+router.use("/cutting-layer-returns", cuttingLayerReturnRoutes);
+router.use("/cutting-returns", cuttingReturnRoutes);
+router.use("/cutting-status", cuttingStatusRoutes);
 
 export default router;
