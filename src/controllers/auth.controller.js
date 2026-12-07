@@ -30,6 +30,10 @@ import {
   revokeAllAuthForUserService,
   revokeUserDeviceService,
 } from "../services/rememberMe.service.js";
+import { logUserActivity } from "../services/userHistory.service.js";
+import { normalizeIpAddress, parseDeviceSummary } from "../middleware/activityLogger.middleware.js";
+import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
+import { findUserById } from "../repositories/auth.repository.js";
 import {
   readRememberMeCookieFromReq,
   setAuthCookies,
@@ -85,6 +89,25 @@ export const login = async (req, res) => {
       refreshToken: result?.refreshToken,
     });
 
+    if (result?.user) {
+      const wsId = resolveWorkspaceSuperAdminId(result.user);
+      logUserActivity({
+        workspaceId: wsId,
+        userId: result.user.id,
+        userName: result.user.fullName || result.user.username || "User",
+        userEmail: result.user.email || null,
+        userRole: result.user.role || "USER",
+        action: "LOGIN",
+        module: "Authentication",
+        method: "POST",
+        path: "/login",
+        description: `Signed in to OrderOS`,
+        details: { device: parseDeviceSummary(req.headers["user-agent"]) },
+        ipAddress: normalizeIpAddress(req),
+        userAgent: req.headers["user-agent"] || null,
+      });
+    }
+
     return res.status(200).json({
       success: true,
       message: "Login successful",
@@ -115,6 +138,25 @@ export const verifyLoginOtp = async (req, res) => {
       refreshToken: result?.refreshToken,
     });
     res.setHeader("Cache-Control", "no-store, private");
+
+    if (result?.user) {
+      const wsId = resolveWorkspaceSuperAdminId(result.user);
+      logUserActivity({
+        workspaceId: wsId,
+        userId: result.user.id,
+        userName: result.user.fullName || result.user.username || "User",
+        userEmail: result.user.email || null,
+        userRole: result.user.role || "USER",
+        action: "LOGIN",
+        module: "Authentication",
+        method: "POST",
+        path: "/login",
+        description: `Signed in via OTP verification`,
+        details: { device: parseDeviceSummary(req.headers["user-agent"]) },
+        ipAddress: normalizeIpAddress(req),
+        userAgent: req.headers["user-agent"] || null,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -167,6 +209,7 @@ export const logout = async (req, res) => {
     const rawRememberCookie = readRememberMeCookieFromReq(req);
 
     let sessionId = null;
+    let logoutUserId = null;
     const authHeader = req.headers.authorization;
     const rawAccessToken =
       (authHeader && authHeader.startsWith("Bearer ") ? authHeader.split(" ")[1] : null) ||
@@ -176,6 +219,7 @@ export const logout = async (req, res) => {
       try {
         const decoded = verifyAccessToken(rawAccessToken);
         sessionId = decoded?.sid || null;
+        logoutUserId = decoded?.id || null;
       } catch {}
     }
 
@@ -186,6 +230,30 @@ export const logout = async (req, res) => {
       res,
     });
     clearAuthCookies(req, res);
+
+    if (logoutUserId) {
+      findUserById(logoutUserId)
+        .then((u) => {
+          if (!u) return;
+          const wsId = resolveWorkspaceSuperAdminId(u);
+          logUserActivity({
+            workspaceId: wsId,
+            userId: u.id,
+            userName: u.fullName || u.username || "User",
+            userEmail: u.email || null,
+            userRole: u.role || "USER",
+            action: "LOGOUT",
+            module: "Authentication",
+            method: "POST",
+            path: "/logout",
+            description: `Signed out from OrderOS`,
+            details: { device: parseDeviceSummary(req.headers["user-agent"]) },
+            ipAddress: normalizeIpAddress(req),
+            userAgent: req.headers["user-agent"] || null,
+          });
+        })
+        .catch(() => {});
+    }
 
     return res.status(200).json({
       success: true,

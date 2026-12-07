@@ -396,6 +396,7 @@ export const findCompletedQcsRepo = async (userId, query = {}) => {
     where.OR = [
       { qcNo: { contains: q, mode: "insensitive" } },
       { takaNo: { contains: q, mode: "insensitive" } },
+      { barcode: { contains: q, mode: "insensitive" } },
       { sku: { contains: q, mode: "insensitive" } },
       { partyName: { contains: q, mode: "insensitive" } },
       { refNo: { contains: q, mode: "insensitive" } },

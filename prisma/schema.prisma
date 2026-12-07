@@ -124,6 +124,13 @@ model User {
   materialIssueNotes        MaterialIssueNote[]
   materialReturnNotes       MaterialReturnNote[]
   qualityChecks             QualityCheck[]
+  materialOpeningStocks     MaterialOpeningStock[]
+  productOpeningStocks      ProductOpeningStock[]
+  stockAssessments          StockAssessment[]
+  remnantBaskets            RemnantBasket[]
+  remnantInwardItems        RemnantInwardItem[]
+  remnantOutwardItems       RemnantOutwardItem[]
+  userActivityLogs          UserActivityLog[]
 
   @@index([createdById])
   @@index([ownerId])
@@ -3251,4 +3258,171 @@ model QualityCheck {
   @@index([takaNo])
   @@index([refNo])
   @@index([qcDate])
+}
+
+model MaterialOpeningStock {
+  id                 String   @id @default(cuid())
+  userId             String
+  materialId         String?
+  variantId          String?
+  sku                String
+  manufacturingGroup String?  @default("General")
+  detailType         String?  @default("Pcs")
+  openingStock       Float    @default(0)
+  unit               String?  @default("Pcs")
+  rate               Float    @default(0)
+  amount             Float    @default(0)
+  details            Json?    @default("[]")
+  checkedBy          String?
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  user               User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sku])
+  @@index([userId])
+  @@index([manufacturingGroup])
+}
+
+model ProductOpeningStock {
+  id           String   @id @default(cuid())
+  userId       String
+  productId    String?
+  sku          String
+  masterSku    String?
+  productName  String?
+  category     String?
+  sizeList     String?
+  imageUrl     String?
+  openingStock Float    @default(0)
+  openingRate  Float    @default(0)
+  marketplace  String?
+  label        String?
+  companyName  String?
+  brandName    String?
+  sizeDetails  Json?    @default("[]")
+  checkedBy    String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sku])
+  @@index([userId])
+  @@index([category])
+}
+
+model StockAssessment {
+  id             String   @id @default(cuid())
+  userId         String
+  assessmentDate DateTime @default(now())
+  partyId        String?
+  partyName      String
+  materialId     String?
+  variantId      String?
+  sku            String
+  unit           String?  @default("MTR")
+  department     String?
+  refNo          String?
+  availableStock Float    @default(0)
+  realStock      Float    @default(0)
+  status         String   @default("Accepted")
+  remarks        String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  user           User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([status])
+  @@index([assessmentDate])
+  @@index([partyName])
+}
+
+model RemnantBasket {
+  id          String              @id @default(cuid())
+  userId      String
+  basketName  String
+  basketGroup String              @default("Basket-001")
+  rackNo      String?             @default("R-01")
+  barcode     String
+  isFull      Boolean             @default(false)
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+  user        User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  inwardItems RemnantInwardItem[]
+  outwardItems RemnantOutwardItem[]
+
+  @@unique([userId, basketName])
+  @@index([userId])
+  @@index([barcode])
+}
+
+model RemnantInwardItem {
+  id         String        @id @default(cuid())
+  userId     String
+  basketId   String
+  materialId String?
+  sku        String
+  unit       String?       @default("MTR")
+  source     String        @default("CPLR")
+  refNo      String?
+  qty        Float         @default(0)
+  createdAt  DateTime      @default(now())
+  updatedAt  DateTime      @updatedAt
+  user       User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  basket     RemnantBasket @relation(fields: [basketId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([basketId])
+  @@index([sku])
+  @@index([source])
+}
+
+model RemnantOutwardItem {
+  id           String        @id @default(cuid())
+  userId       String
+  basketId     String
+  inwardItemId String?
+  materialId   String?
+  sku          String
+  unit         String?       @default("MTR")
+  source       String        @default("Direct")
+  refNo        String?
+  qty          Float         @default(0)
+  checkedBy    String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  basket       RemnantBasket @relation(fields: [basketId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([basketId])
+  @@index([sku])
+  @@index([source])
+}
+
+model UserActivityLog {
+  id          String   @id @default(cuid())
+  workspaceId String
+  userId      String
+  userName    String
+  userEmail   String?
+  userRole    String
+  action      String
+  module      String
+  entityId    String?
+  entityNo    String?
+  method      String?
+  path        String?
+  description String
+  details     Json?
+  ipAddress   String?
+  userAgent   String?
+  createdAt   DateTime @default(now())
+  expiresAt   DateTime
+  user        User     @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, userId, createdAt])
+  @@index([workspaceId, action, createdAt])
+  @@index([workspaceId, module, createdAt])
+  @@index([expiresAt])
 }

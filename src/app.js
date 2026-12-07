@@ -7,10 +7,12 @@ import cookieParser from "cookie-parser";
 
 import routes from "./routes/index.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
+import { activityLoggerMiddleware } from "./middleware/activityLogger.middleware.js";
 import "./crons/sheetDraft.cron.js";
 import "./crons/amazonOrder.cron.js";
 import "./crons/flipkartOrder.cron.js";
 import "./crons/rememberMeCleanup.cron.js";
+import "./crons/userHistoryCleanup.cron.js";
 import { isAllowedOrigin } from "./middleware/csrf.middleware.js";
 
 const app = express();
@@ -84,7 +86,7 @@ app.get("/", (req, res) => {
   });
 });
 
-app.use("/api/v1", routes);
+app.use("/api/v1", activityLoggerMiddleware, routes);
 app.use(errorHandler);
 
 export default app;

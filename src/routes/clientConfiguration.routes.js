@@ -7,9 +7,12 @@ import {
   updateClientConfiguration,
 } from "../controllers/clientConfiguration.controller.js";
 
-// Optional JWT middleware: authenticates user if token provided, but doesn't block unauthenticated requests
+// Optional JWT middleware: authenticates user if Bearer token or HttpOnly cookie is provided
 const optionalJWT = (req, res, next) => {
-  if (req.headers.authorization && req.headers.authorization.startsWith("Bearer ")) {
+  const hasBearer =
+    req.headers.authorization && req.headers.authorization.startsWith("Bearer ");
+  const hasCookie = Boolean(req.cookies?.accessToken);
+  if (hasBearer || hasCookie) {
     return verifyJWT(req, res, next);
   }
   return next();

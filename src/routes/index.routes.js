@@ -42,6 +42,10 @@ import materialOrderDeskRoutes from "./materialOrderDesk.routes.js";
 import materialIssueNoteRoutes from "./materialIssueNote.routes.js";
 import materialReturnNoteRoutes from "./materialReturnNote.routes.js";
 import qualityCheckRoutes from "./qualityCheck.routes.js";
+import materialOpeningStockRoutes from "./materialOpeningStock.routes.js";
+import productOpeningStockRoutes from "./productOpeningStock.routes.js";
+import stockAssessmentRoutes from "./stockAssessment.routes.js";
+import remnantManagementRoutes from "./remnantManagement.routes.js";
 import webstoreRoutes from "./webstore.routes.js";
 import salesInvoiceRoutes from "./salesInvoice.routes.js";
 import salesCreditNoteRoutes from "./salesCreditNote.routes.js";
@@ -68,6 +72,7 @@ import marketplacePolicyRoutes from "./marketplacePolicy.routes.js";
 import sellerDiscountRoutes from "./sellerDiscount.routes.js";
 import productionTargetRoutes from "./productionTarget.routes.js";
 import stockTransferOrderRoutes from "./stockTransferOrder.routes.js";
+import userHistoryRoutes from "./userHistory.routes.js";
 
 const router = Router();
 
@@ -119,6 +124,10 @@ router.use("/material-order-desk", materialOrderDeskRoutes);
 router.use("/material-issue-notes", materialIssueNoteRoutes);
 router.use("/material-return-notes", materialReturnNoteRoutes);
 router.use("/quality-checks", qualityCheckRoutes);
+router.use("/material-opening-stocks", materialOpeningStockRoutes);
+router.use("/product-opening-stocks", productOpeningStockRoutes);
+router.use("/stock-assessments", stockAssessmentRoutes);
+router.use("/remnant-management", remnantManagementRoutes);
 router.use("/purchase-challans", purchaseChallanRoutes);
 router.use("/webstores", webstoreRoutes);
 router.use("/sales-invoices", salesInvoiceRoutes);
@@ -146,5 +155,6 @@ router.use("/marketplace-policies", marketplacePolicyRoutes);
 router.use("/seller-discounts", sellerDiscountRoutes);
 router.use("/production-targets", productionTargetRoutes);
 router.use("/stock-transfer-orders", stockTransferOrderRoutes);
+router.use("/user-history", userHistoryRoutes);
 
 export default router;
