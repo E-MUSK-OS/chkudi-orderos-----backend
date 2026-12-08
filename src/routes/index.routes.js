@@ -78,6 +78,11 @@ import cuttingOrderRoutes from "./cuttingOrder.routes.js";
 import cuttingLayerReturnRoutes from "./cuttingLayerReturn.routes.js";
 import cuttingReturnRoutes from "./cuttingReturn.routes.js";
 import cuttingStatusRoutes from "./cuttingStatus.routes.js";
+import preStitchingIssueRoutes from "./preStitchingIssue.routes.js";
+import preStitchingReturnRoutes from "./preStitchingReturn.routes.js";
+import preStitchingInvoiceRoutes from "./preStitchingInvoice.routes.js";
+import preStitchingStatusRoutes from "./preStitchingStatus.routes.js";
+import stitchingIssueRoutes from "./stitchingIssue.routes.js";
 
 const router = Router();
 
@@ -166,5 +171,10 @@ router.use("/cutting-orders", cuttingOrderRoutes);
 router.use("/cutting-layer-returns", cuttingLayerReturnRoutes);
 router.use("/cutting-returns", cuttingReturnRoutes);
 router.use("/cutting-status", cuttingStatusRoutes);
+router.use("/pre-stitching-issues", preStitchingIssueRoutes);
+router.use("/pre-stitching-returns", preStitchingReturnRoutes);
+router.use("/pre-stitching-invoices", preStitchingInvoiceRoutes);
+router.use("/pre-stitching-status", preStitchingStatusRoutes);
+router.use("/stitching-issues", stitchingIssueRoutes);
 
 export default router;
