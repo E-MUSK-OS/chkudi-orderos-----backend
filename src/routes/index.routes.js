@@ -83,6 +83,12 @@ import preStitchingReturnRoutes from "./preStitchingReturn.routes.js";
 import preStitchingInvoiceRoutes from "./preStitchingInvoice.routes.js";
 import preStitchingStatusRoutes from "./preStitchingStatus.routes.js";
 import stitchingIssueRoutes from "./stitchingIssue.routes.js";
+import subStitchingIssueReturnRoutes from "./subStitchingIssueReturn.routes.js";
+import subStitchingReadyToReturnRoutes from "./subStitchingReadyToReturn.routes.js";
+import subStitchingStatusRoutes from "./subStitchingStatus.routes.js";
+import stitchingReturnRoutes from "./stitchingReturn.routes.js";
+import stitchingInvoiceRoutes from "./stitchingInvoice.routes.js";
+import stitchingReturnDeskRoutes from "./stitchingReturnDesk.routes.js";
 
 const router = Router();
 
@@ -176,5 +182,11 @@ router.use("/pre-stitching-returns", preStitchingReturnRoutes);
 router.use("/pre-stitching-invoices", preStitchingInvoiceRoutes);
 router.use("/pre-stitching-status", preStitchingStatusRoutes);
 router.use("/stitching-issues", stitchingIssueRoutes);
+router.use("/sub-stitching-issue-returns", subStitchingIssueReturnRoutes);
+router.use("/sub-stitching-ready-to-return", subStitchingReadyToReturnRoutes);
+router.use("/sub-stitching-status", subStitchingStatusRoutes);
+router.use("/stitching-returns", stitchingReturnRoutes);
+router.use("/stitching-invoices", stitchingInvoiceRoutes);
+router.use("/stitching-return-desk", stitchingReturnDeskRoutes);
 
 export default router;
