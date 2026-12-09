@@ -7,7 +7,23 @@ import {
   updateWebstoreRepo,
   toggleWebstoreStatusRepo,
   deleteWebstoreRepo,
+  getMarketPlaceAllInfoListRepo,
+  getMarketPlaceAllInfoByNameRepo,
+  upsertMarketPlaceAllInfoRepo,
+  syncEmptyMarketPlaceAllInfoRepo,
 } from "../repositories/webstore.repository.js";
+
+export const getMarketPlaceAllInfoListService = async () => {
+  return await getMarketPlaceAllInfoListRepo();
+};
+
+export const getMarketPlaceAllInfoByNameService = async (marketplacename) => {
+  return await getMarketPlaceAllInfoByNameRepo(marketplacename);
+};
+
+export const upsertMarketPlaceAllInfoService = async (data) => {
+  return await upsertMarketPlaceAllInfoRepo(data);
+};
 
 export const getWebstoresService = async (userId, query = {}) => {
   return await findWebstoresRepo(userId, query);
@@ -34,7 +50,9 @@ export const createWebstoreService = async (userId, data) => {
     throw error;
   }
 
-  return await createWebstoreRepo(userId, data);
+  const created = await createWebstoreRepo(userId, data);
+  await syncEmptyMarketPlaceAllInfoRepo(data).catch(() => {});
+  return created;
 };
 
 export const updateWebstoreService = async (id, userId, data) => {
@@ -52,7 +70,9 @@ export const updateWebstoreService = async (id, userId, data) => {
     }
   }
 
-  return await updateWebstoreRepo(id, userId, data);
+  const updated = await updateWebstoreRepo(id, userId, data);
+  await syncEmptyMarketPlaceAllInfoRepo(data).catch(() => {});
+  return updated;
 };
 
 export const toggleWebstoreStatusService = async (id, userId) => {

@@ -9,12 +9,18 @@ import {
   toggleWebstoreStatus,
   deleteWebstore,
   testSpapiConnection,
+  getMarketPlaceAllInfoList,
+  getMarketPlaceAllInfoByName,
+  upsertMarketPlaceAllInfo,
 } from "../controllers/webstore.controller.js";
 
 const router = Router();
 
 router.get("/", verifyJWT, getWebstores);
 router.get("/next-code", verifyJWT, getNextWebstoreCode);
+router.get("/marketplace-info", verifyJWT, getMarketPlaceAllInfoList);
+router.get("/marketplace-info/:name", verifyJWT, getMarketPlaceAllInfoByName);
+router.put("/marketplace-info", verifyJWT, upsertMarketPlaceAllInfo);
 router.post("/test-spapi", verifyJWT, testSpapiConnection);
 router.get("/:id", verifyJWT, getWebstoreById);
 router.post("/", verifyJWT, createWebstore);

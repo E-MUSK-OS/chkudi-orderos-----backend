@@ -7,6 +7,9 @@ import {
   toggleWebstoreStatusService,
   deleteWebstoreService,
   testSpapiConnectionService,
+  getMarketPlaceAllInfoListService,
+  getMarketPlaceAllInfoByNameService,
+  upsertMarketPlaceAllInfoService,
 } from "../services/webstore.service.js";
 import {
   createWebstoreSchema,
@@ -131,6 +134,43 @@ export const testSpapiConnection = async (req, res, next) => {
       success: false,
       message: err.message || "Failed to verify Amazon SP-API connection.",
     });
+  }
+};
+
+export const getMarketPlaceAllInfoList = async (req, res, next) => {
+  try {
+    const data = await getMarketPlaceAllInfoListService();
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMarketPlaceAllInfoByName = async (req, res, next) => {
+  try {
+    const data = await getMarketPlaceAllInfoByNameService(req.params.name);
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const upsertMarketPlaceAllInfo = async (req, res, next) => {
+  try {
+    const data = await upsertMarketPlaceAllInfoService(req.body);
+    return res.status(200).json({
+      success: true,
+      message: "Marketplace info saved successfully.",
+      data,
+    });
+  } catch (err) {
+    next(err);
   }
 };
 

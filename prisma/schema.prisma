@@ -2126,6 +2126,24 @@ model Webstore {
   @@index([isActive])
 }
 
+model MarketPlaceAllInfo {
+  id              String   @id @default(cuid())
+  marketplacename String   @unique
+  displayOrder    Int      @default(0)
+  logo            String?
+  billTo          String?
+  address1        String?
+  address2        String?
+  city            String?
+  pincode         String?
+  state           String?
+  gst             String?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([displayOrder])
+}
+
 model SalesInvoice {
   id                String             @id @default(cuid())
   userId            String

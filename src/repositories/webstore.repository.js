@@ -165,3 +165,250 @@ export const deleteWebstoreRepo = async (id, userId) => {
     where: { id, userId },
   });
 };
+
+export const MARKETPLACE_ALL_INFO_SEQUENCE = [
+  "AJIO",
+  "AJIO-DROPSHIP",
+  "Amazon",
+  "Amazon-FBA",
+  "ANTOKIN",
+  "Arihant Enterprise",
+  "ASORT",
+  "Bewakoof.com",
+  "Bijnis",
+  "BulBul",
+  "CityMall",
+  "CloudTail",
+  "Club Factory",
+  "Craftsvilla",
+  "Cubber",
+  "Dhani",
+  "EBay",
+  "EthnicRoop",
+  "Facebook",
+  "Fashion And You",
+  "Fasoon",
+  "FirstCry",
+  "Flipkart",
+  "Flipkart Advantage",
+  "Foop",
+  "Generic",
+  "GlowRoad",
+  "GOFYND",
+  "Gurik",
+  "HomeShop18",
+  "Indian Weddings",
+  "Indiarush",
+  "IndZola",
+  "Jabong",
+  "JIO-MART",
+  "Kraftly",
+  "Lalan Art",
+  "Laxmipati",
+  "Limeroad",
+  "Limeroad-SOR",
+  "LovzMe",
+  "Mall91",
+  "Meesho",
+  "Meesho WS",
+  "Mirraw",
+  "Monika Silk Mill",
+  "Myntra",
+  "Myntra Jabong",
+  "Naaptol",
+  "Nine Colours",
+  "NuShop",
+  "NYKAA",
+  "OH-YA",
+  "OrderCook",
+  "Paytm",
+  "Paytm FC",
+  "PeachMode",
+  "Pitarawala",
+  "Rediff",
+  "Rheycart",
+  "Saree Flame",
+  "SareeO",
+  "SellTM",
+  "ShareKart",
+  "Shop 101",
+  "Shop CJ",
+  "Shopclues",
+  "Shopdeck",
+  "Shopee",
+  "Shopify",
+  "Simsim",
+  "SmartBiz",
+  "Smytten",
+  "Snapdeal",
+  "Snapdeal Plus",
+  "Snapmint",
+  "Solv",
+  "Spoyl",
+  "Style Amaze",
+  "TATA CLIQ",
+  "Tiexa",
+  "Trell",
+  "Trendy Bharat",
+  "TunTun",
+  "Udaan",
+  "VastraQueen",
+  "Voehoo",
+  "Voonik",
+  "WeMore",
+  "WhatsApp",
+  "WholesaleBox",
+  "Wishbook",
+  "WMall",
+  "Wooplr",
+  "Yaari",
+  "YoYo",
+  "Zinnga",
+  "Zipker",
+];
+
+export const ensureMarketPlaceAllInfoSeededRepo = async () => {
+  const existing = await prisma.marketPlaceAllInfo.findMany({
+    select: { marketplacename: true, displayOrder: true },
+  });
+  const existingMap = new Map(
+    existing.map((item) => [item.marketplacename, item.displayOrder])
+  );
+
+  const missing = [];
+  const orderUpdates = [];
+
+  MARKETPLACE_ALL_INFO_SEQUENCE.forEach((name, idx) => {
+    if (!existingMap.has(name)) {
+      missing.push({
+        marketplacename: name,
+        displayOrder: idx,
+      });
+    } else if (existingMap.get(name) !== idx) {
+      orderUpdates.push(
+        prisma.marketPlaceAllInfo.update({
+          where: { marketplacename: name },
+          data: { displayOrder: idx },
+        })
+      );
+    }
+  });
+
+  if (missing.length > 0) {
+    await prisma.marketPlaceAllInfo.createMany({
+      data: missing,
+      skipDuplicates: true,
+    });
+  }
+
+  if (orderUpdates.length > 0) {
+    await prisma.$transaction(orderUpdates);
+  }
+};
+
+export const getMarketPlaceAllInfoListRepo = async () => {
+  await ensureMarketPlaceAllInfoSeededRepo();
+  return await prisma.marketPlaceAllInfo.findMany({
+    where: {
+      marketplacename: { in: MARKETPLACE_ALL_INFO_SEQUENCE },
+    },
+    orderBy: { displayOrder: "asc" },
+  });
+};
+
+export const getMarketPlaceAllInfoByNameRepo = async (marketplacename) => {
+  if (!marketplacename) return null;
+  await ensureMarketPlaceAllInfoSeededRepo();
+  return await prisma.marketPlaceAllInfo.findFirst({
+    where: {
+      marketplacename: {
+        equals: marketplacename.trim(),
+        mode: "insensitive",
+      },
+    },
+  });
+};
+
+export const upsertMarketPlaceAllInfoRepo = async (data) => {
+  const name = data.marketplacename?.trim();
+  if (!name) {
+    throw new Error("Marketplace name is required.");
+  }
+  const idx = MARKETPLACE_ALL_INFO_SEQUENCE.indexOf(name);
+  const displayOrder = idx >= 0 ? idx : 999;
+
+  return await prisma.marketPlaceAllInfo.upsert({
+    where: { marketplacename: name },
+    create: {
+      marketplacename: name,
+      displayOrder,
+      logo: data.logo || null,
+      billTo: data.billTo || null,
+      address1: data.address1 || null,
+      address2: data.address2 || null,
+      city: data.city || null,
+      pincode: data.pincode || null,
+      state: data.state || null,
+      gst: data.gst || null,
+    },
+    update: {
+      ...(data.logo !== undefined ? { logo: data.logo || null } : {}),
+      ...(data.billTo !== undefined ? { billTo: data.billTo || null } : {}),
+      ...(data.address1 !== undefined ? { address1: data.address1 || null } : {}),
+      ...(data.address2 !== undefined ? { address2: data.address2 || null } : {}),
+      ...(data.city !== undefined ? { city: data.city || null } : {}),
+      ...(data.pincode !== undefined ? { pincode: data.pincode || null } : {}),
+      ...(data.state !== undefined ? { state: data.state || null } : {}),
+      ...(data.gst !== undefined ? { gst: data.gst || null } : {}),
+    },
+  });
+};
+
+export const syncEmptyMarketPlaceAllInfoRepo = async (data) => {
+  const name = data?.marketplaceName?.trim();
+  if (!name) return;
+
+  const existing = await prisma.marketPlaceAllInfo.findFirst({
+    where: {
+      marketplacename: { equals: name, mode: "insensitive" },
+    },
+  });
+
+  const idx = MARKETPLACE_ALL_INFO_SEQUENCE.indexOf(name);
+  const displayOrder = idx >= 0 ? idx : 999;
+
+  if (!existing) {
+    await prisma.marketPlaceAllInfo.create({
+      data: {
+        marketplacename: name,
+        displayOrder,
+        logo: data.marketplaceLogo || null,
+        billTo: data.billTo || null,
+        address1: data.address1 || null,
+        address2: data.address2 || null,
+        city: data.city || null,
+        pincode: data.pincode || null,
+        state: data.state || null,
+        gst: data.gstNo || null,
+      },
+    });
+    return;
+  }
+
+  const patch = {};
+  if (!existing.logo && data.marketplaceLogo) patch.logo = data.marketplaceLogo;
+  if (!existing.billTo && data.billTo) patch.billTo = data.billTo;
+  if (!existing.address1 && data.address1) patch.address1 = data.address1;
+  if (!existing.address2 && data.address2) patch.address2 = data.address2;
+  if (!existing.city && data.city) patch.city = data.city;
+  if (!existing.pincode && data.pincode) patch.pincode = data.pincode;
+  if (!existing.state && data.state) patch.state = data.state;
+  if (!existing.gst && data.gstNo) patch.gst = data.gstNo;
+
+  if (Object.keys(patch).length > 0) {
+    await prisma.marketPlaceAllInfo.update({
+      where: { id: existing.id },
+      data: patch,
+    });
+  }
+};
