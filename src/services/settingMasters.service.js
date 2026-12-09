@@ -97,7 +97,6 @@ export const KNOWN_FIELD_LABELS = {
   bloodgroup: "Blood Group",
 
   // Ledger Book & Accounting Dropdowns (with "+ Other" support)
-  accounthead: "Account Head",
   ledgergroup: "Ledger Group",
   balancetype: "Balance Type",
   accounttype: "Account Type",
@@ -366,10 +365,6 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
 
   // --- 3. Ledger Book, Accounts & Challan Dropdowns ---
-  accounthead: {
-    label: "Account Head",
-    defaults: ["Sundry Debtors", "Sundry Creditors", "Employee", "Direct Expenses", "Indirect Expenses", "Sales Accounts"],
-  },
   ledgergroup: {
     label: "Ledger Group",
     defaults: [
