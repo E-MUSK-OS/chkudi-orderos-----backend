@@ -13,6 +13,27 @@ import {
   syncEmptyMarketPlaceAllInfoRepo,
 } from "../repositories/webstore.repository.js";
 
+import {
+  getMarketplaceMediaSubfolder,
+  normalizeCompanyMediaUrl,
+  saveBase64Media,
+  toCompanyMediaNasPath,
+} from "../utils/companyMediaNasPath.js";
+
+const resolveMarketplaceLogoToNasUrl = async (logo, marketplacename, type = "logo") => {
+  if (!logo || typeof logo !== "string") return logo;
+  const trimmed = logo.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith("data:")) {
+    return await saveBase64Media(
+      trimmed,
+      getMarketplaceMediaSubfolder(marketplacename, type),
+      type === "avtar" ? "avtar" : "logo"
+    );
+  }
+  return normalizeCompanyMediaUrl(trimmed);
+};
+
 export const getMarketPlaceAllInfoListService = async () => {
   return await getMarketPlaceAllInfoListRepo();
 };
@@ -22,7 +43,26 @@ export const getMarketPlaceAllInfoByNameService = async (marketplacename) => {
 };
 
 export const upsertMarketPlaceAllInfoService = async (data) => {
-  return await upsertMarketPlaceAllInfoRepo(data);
+  const payload = { ...data };
+  if (payload.logo !== undefined || payload.logoUrl !== undefined) {
+    const resolvedUrl = await resolveMarketplaceLogoToNasUrl(
+      payload.logoUrl ?? payload.logo,
+      payload.marketplacename,
+      "logo"
+    );
+    payload.logoUrl = resolvedUrl || null;
+    payload.logo = resolvedUrl ? toCompanyMediaNasPath(resolvedUrl) : null;
+  }
+  if (payload.avtar !== undefined || payload.avtarUrl !== undefined) {
+    const resolvedUrl = await resolveMarketplaceLogoToNasUrl(
+      payload.avtarUrl ?? payload.avtar,
+      payload.marketplacename,
+      "avtar"
+    );
+    payload.avtarUrl = resolvedUrl || null;
+    payload.avtar = resolvedUrl ? toCompanyMediaNasPath(resolvedUrl) : null;
+  }
+  return await upsertMarketPlaceAllInfoRepo(payload);
 };
 
 export const getWebstoresService = async (userId, query = {}) => {
@@ -50,8 +90,24 @@ export const createWebstoreService = async (userId, data) => {
     throw error;
   }
 
-  const created = await createWebstoreRepo(userId, data);
-  await syncEmptyMarketPlaceAllInfoRepo(data).catch(() => {});
+  const payload = { ...data };
+  if (payload.marketplaceLogo !== undefined) {
+    payload.marketplaceLogo = await resolveMarketplaceLogoToNasUrl(
+      payload.marketplaceLogo,
+      payload.marketplaceName,
+      "logo"
+    );
+  }
+  if (payload.marketplaceAvtar !== undefined) {
+    payload.marketplaceAvtar = await resolveMarketplaceLogoToNasUrl(
+      payload.marketplaceAvtar,
+      payload.marketplaceName,
+      "avtar"
+    );
+  }
+
+  const created = await createWebstoreRepo(userId, payload);
+  await syncEmptyMarketPlaceAllInfoRepo(payload).catch(() => {});
   return created;
 };
 
@@ -70,8 +126,24 @@ export const updateWebstoreService = async (id, userId, data) => {
     }
   }
 
-  const updated = await updateWebstoreRepo(id, userId, data);
-  await syncEmptyMarketPlaceAllInfoRepo(data).catch(() => {});
+  const payload = { ...data };
+  if (payload.marketplaceLogo !== undefined) {
+    payload.marketplaceLogo = await resolveMarketplaceLogoToNasUrl(
+      payload.marketplaceLogo,
+      payload.marketplaceName || current.marketplaceName,
+      "logo"
+    );
+  }
+  if (payload.marketplaceAvtar !== undefined) {
+    payload.marketplaceAvtar = await resolveMarketplaceLogoToNasUrl(
+      payload.marketplaceAvtar,
+      payload.marketplaceName || current.marketplaceName,
+      "avtar"
+    );
+  }
+
+  const updated = await updateWebstoreRepo(id, userId, payload);
+  await syncEmptyMarketPlaceAllInfoRepo(payload).catch(() => {});
   return updated;
 };
 

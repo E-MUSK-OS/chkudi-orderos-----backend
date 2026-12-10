@@ -777,6 +777,7 @@ model ProductInventory {
   id                    String         @id @default(cuid())
   productVariantId      String
   userId                String
+  totalStock            Int            @default(0)
   availableStock        Int            @default(0)
   reservedStock         Int            @default(0)
   damagedStock          Int            @default(0)
@@ -2075,6 +2076,7 @@ model Webstore {
   code                         Int       @default(0)
   marketplaceName              String
   marketplaceLogo              String?
+  marketplaceAvtar             String?
   storeName                    String
   parentOrChild                String    @default("Parent")
   registeredEmail              String?
@@ -2131,6 +2133,9 @@ model MarketPlaceAllInfo {
   marketplacename String   @unique
   displayOrder    Int      @default(0)
   logo            String?
+  logoUrl         String?
+  avtar           String?
+  avtarUrl        String?
   billTo          String?
   address1        String?
   address2        String?

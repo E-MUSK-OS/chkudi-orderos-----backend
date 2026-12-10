@@ -331,6 +331,21 @@ export const getInventories = async ({
   ]);
 
   // ======================================================
+  // Fallback: hydrate totalStock via raw SQL if Prisma client hasn't been regenerated yet
+  if (inventories.length > 0 && inventories[0].totalStock === undefined) {
+    const ids = inventories.map((i) => i.id);
+    const totalRows = await prisma.$queryRawUnsafe(
+      `SELECT "id", "totalStock" FROM "ProductInventory" WHERE "id" = ANY($1::text[])`,
+      ids,
+    );
+    const totalById = new Map(
+      totalRows.map((r) => [r.id, Number(r.totalStock ?? 0)]),
+    );
+    for (const inv of inventories) {
+      inv.totalStock = totalById.get(inv.id) ?? inv.availableStock ?? 0;
+    }
+  }
+
   // Response
   // ======================================================
 

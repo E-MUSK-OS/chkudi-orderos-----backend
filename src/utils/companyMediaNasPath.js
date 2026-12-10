@@ -51,13 +51,115 @@ export const getCompanyMediaRootDir = () => {
 };
 
 /**
+ * Sanitizes a possibly nested subfolder path (e.g. "marketplace/Amazon").
+ * Prevents path traversal while preserving clean nested directories.
+ */
+export const sanitizeSubfolderPath = (subfolder = "general") => {
+  const segments = String(subfolder || "general")
+    .split(/[\\/]+/)
+    .map((seg) =>
+      seg
+        .trim()
+        .replace(/\s+/g, "-")
+        .replace(/[^a-zA-Z0-9._-]/g, "")
+    )
+    .filter((seg) => seg && seg !== "." && seg !== "..");
+
+  return segments.length > 0 ? segments : ["general"];
+};
+
+/**
+ * Returns the NAS company-media subfolder for a marketplace logo or avtar,
+ * e.g. "marketplace/marketplace-logo/Amazon" or "marketplace/marketplace-avtar/Amazon".
+ */
+export const getMarketplaceMediaSubfolder = (marketplacename = "general", type = "logo") => {
+  const safeName = sanitizeSubfolderPath(marketplacename || "general").join("-");
+  const folderType =
+    type === "avtar" || type === "avatar"
+      ? "marketplace-avtar"
+      : "marketplace-logo";
+  return `marketplace/${folderType}/${safeName || "general"}`;
+};
+
+/**
+ * Normalizes a full URL or NAS path pointing to company-media down to
+ * the relative served URL path (/uploads/company-media/...).
+ */
+export const normalizeCompanyMediaUrl = (url) => {
+  if (!url || typeof url !== "string") return url;
+  const trimmed = url.trim();
+  const urlMarker = "/uploads/company-media/";
+  const urlIdx = trimmed.indexOf(urlMarker);
+  if (urlIdx !== -1) {
+    return trimmed.slice(urlIdx);
+  }
+  const nasMarker = "/mnt/qnap-vms/company-media/";
+  if (trimmed.startsWith(nasMarker)) {
+    return `${urlMarker}${trimmed.slice(nasMarker.length)}`;
+  }
+  return trimmed;
+};
+
+/**
+ * Converts a served /uploads/company-media/... URL (or full URL) to
+ * the NAS filesystem path (/mnt/qnap-vms/company-media/...).
+ */
+export const toCompanyMediaNasPath = (urlOrPath) => {
+  if (!urlOrPath || typeof urlOrPath !== "string") return urlOrPath;
+  const normalizedUrl = normalizeCompanyMediaUrl(urlOrPath);
+  const urlMarker = "/uploads/company-media/";
+  if (normalizedUrl.startsWith(urlMarker)) {
+    return `/mnt/qnap-vms/company-media/${normalizedUrl.slice(urlMarker.length)}`;
+  }
+  return normalizedUrl;
+};
+
+const IMAGE_EXT_REGEX = /\.(png|jpe?g|webp|gif|svg|ico|avif)$/i;
+
+/**
+ * If a /uploads/company-media/... URL points to a directory (e.g. .../Amazon)
+ * instead of a file, looks up the first image file in that directory under
+ * getCompanyMediaRootDir() and returns the full file URL.
+ */
+export const resolveCompanyMediaFileUrl = (urlOrPath) => {
+  if (!urlOrPath || typeof urlOrPath !== "string") return urlOrPath;
+  const normalized = normalizeCompanyMediaUrl(urlOrPath).replace(/\/+$/, "");
+  const urlMarker = "/uploads/company-media/";
+  if (!normalized.startsWith(urlMarker)) return normalized;
+
+  const rel = normalized.slice(urlMarker.length);
+  if (!rel) return normalized;
+
+  const root = getCompanyMediaRootDir();
+  const fullPath = path.join(root, ...rel.split("/").filter(Boolean));
+  try {
+    if (fs.existsSync(fullPath)) {
+      const stat = fs.statSync(fullPath);
+      if (stat.isFile()) return normalized;
+      if (stat.isDirectory()) {
+        const files = fs
+          .readdirSync(fullPath)
+          .filter((f) => IMAGE_EXT_REGEX.test(f))
+          .sort();
+        if (files.length > 0) {
+          return `${normalized}/${files[0]}`;
+        }
+      }
+    }
+  } catch {
+    // Ignore filesystem errors and return normalized path
+  }
+  return normalized;
+};
+
+/**
  * Returns and ensures the folder for a specific media subfolder exists.
- * E.g., 'employees', 'company', 'ledger'
+ * E.g., 'employees', 'company', 'ledger', 'marketplace/Amazon'
  */
 export const getCompanyMediaSubDir = (subfolder = "general") => {
   const root = getCompanyMediaRootDir();
-  const safeSubfolder = String(subfolder || "general").replace(/[^a-zA-Z0-9_-]/g, "");
-  const targetDir = path.join(root, safeSubfolder);
+  const segments = sanitizeSubfolderPath(subfolder);
+  const targetDir = path.join(root, ...segments);
   if (!fs.existsSync(targetDir)) {
     fs.mkdirSync(targetDir, { recursive: true });
   }
@@ -103,16 +205,17 @@ export const saveBase64Media = async (dataString, subfolder = "general", prefix 
   else if (mimeType.includes("pdf")) ext = ".pdf";
 
   const safePrefix = String(prefix || "media").replace(/[^a-zA-Z0-9_-]/g, "");
-  const safeSubfolder = String(subfolder || "general").replace(/[^a-zA-Z0-9_-]/g, "");
+  const segments = sanitizeSubfolderPath(subfolder);
+  const urlSubfolder = segments.join("/");
   const fileName = `${safePrefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${ext}`;
 
-  const targetDir = getCompanyMediaSubDir(safeSubfolder);
+  const targetDir = getCompanyMediaSubDir(urlSubfolder);
   const filePath = path.join(targetDir, fileName);
 
   const buffer = Buffer.from(base64Data, "base64");
   await fs.promises.writeFile(filePath, buffer);
 
-  return `/uploads/company-media/${safeSubfolder}/${fileName}`;
+  return `/uploads/company-media/${urlSubfolder}/${fileName}`;
 };
 
 /**
@@ -121,13 +224,14 @@ export const saveBase64Media = async (dataString, subfolder = "general", prefix 
 export const saveBufferMedia = async (buffer, originalname, subfolder = "general", prefix = "media") => {
   const ext = originalname ? path.extname(originalname) : ".png";
   const safePrefix = String(prefix || "media").replace(/[^a-zA-Z0-9_-]/g, "");
-  const safeSubfolder = String(subfolder || "general").replace(/[^a-zA-Z0-9_-]/g, "");
+  const segments = sanitizeSubfolderPath(subfolder);
+  const urlSubfolder = segments.join("/");
   const fileName = `${safePrefix}_${Date.now()}_${Math.random().toString(36).substring(2, 8)}${ext}`;
 
-  const targetDir = getCompanyMediaSubDir(safeSubfolder);
+  const targetDir = getCompanyMediaSubDir(urlSubfolder);
   const filePath = path.join(targetDir, fileName);
 
   await fs.promises.writeFile(filePath, buffer);
-  return `/uploads/company-media/${safeSubfolder}/${fileName}`;
+  return `/uploads/company-media/${urlSubfolder}/${fileName}`;
 };
 

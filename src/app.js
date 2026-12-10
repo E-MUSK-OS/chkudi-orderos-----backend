@@ -71,6 +71,7 @@ app.use("/uploads/amazon-batches", express.static(getAmazonBatchRootDir()));
 app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
 app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
 app.use("/uploads/company-media", express.static(getCompanyMediaRootDir()));
+app.use("/mnt/qnap-vms/company-media", express.static(getCompanyMediaRootDir()));
 
 // Serve User profile images directly from configured NAS storage
 app.use("/uploads/user-profile-image", express.static(getUserProfileImageRootDir()));

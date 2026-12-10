@@ -20,7 +20,7 @@ import {
 import { updateVariantsStatusByProduct } from "../repositories/productVariant.repository.js";
 import { upsertAsinImport } from "../repositories/asinImport.repository.js";
 import prisma from "../config/prisma.js";
-import { syncProductInventoryService } from "./inventory.service.js";
+import { syncProductInventoryService, syncManyProductsInventoryService } from "./inventory.service.js";
 import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb, getDeletedDefaultsMap } from "./settingMasters.service.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 
@@ -340,6 +340,7 @@ export const getProductStatsService = async (userId) => {
 import * as xlsx from "xlsx";
 
 export const importProductsFromExcelService = async (userId, fileBuffer) => {
+  const serviceStartMs = Date.now();
   if (!fileBuffer) {
     throw new Error("No file uploaded.");
   }
@@ -350,13 +351,15 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   let targetSheetName = "";
 
   // Look for a sheet that actually has content (skip empty instruction sheets if any)
+  let rows = null;
   for (const name of workbook.SheetNames) {
     const ws = workbook.Sheets[name];
     if (ws && ws["!ref"]) {
-      const parsed = xlsx.utils.sheet_to_json(ws, { header: 1, defval: "" });
+      const parsed = xlsx.utils.sheet_to_json(ws, { header: 1, defval: "", blankrows: false });
       if (parsed.length >= 2) {
         worksheet = ws;
         targetSheetName = name;
+        rows = parsed;
         break;
       }
     }
@@ -364,17 +367,19 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
   if (!worksheet) {
     worksheet = workbook.Sheets[workbook.SheetNames[0]];
+    if (worksheet) {
+      rows = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: "", blankrows: false });
+    }
   }
 
-  if (!worksheet) {
+  if (!worksheet || !rows) {
     throw new Error("Excel sheet is empty or contains no readable sheets.");
   }
 
-  // Parse to array of arrays
-  const rows = xlsx.utils.sheet_to_json(worksheet, { header: 1, defval: "" });
   if (rows.length < 2) {
     throw new Error("No valid data rows found in the uploaded Excel file.");
   }
+  const afterParseMs = Date.now();
 
   // Dynamically scan the first 10 rows to find the exact header row
   let headerRowIndex = 0;
@@ -407,8 +412,14 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   const headerRow = rows[headerRowIndex];
 
   let colIndexVariantSku = -1;
+  let hasExplicitVariantSkuCol = false;
+  let colIndexProductSku = -1;
   let colIndexMasterSku = -1;
   let colIndexProductName = -1;
+  let colIndexDescription = -1;
+  let colIndexMarketplace = -1;
+  let colIndexReferenceParty = -1;
+  let colIndexWarehouse = -1;
   let colIndexCategory = -1;
   let colIndexSubCategory = -1;
   let colIndexBrand = -1;
@@ -441,6 +452,15 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     const raw = String(cellVal || "").trim().toLowerCase();
     const clean = raw.replace(/[^a-z0-9]/g, "");
 
+    if (
+      clean === "sku" ||
+      clean === "productsku" ||
+      clean === "skucode" ||
+      clean === "skuid"
+    ) {
+      colIndexProductSku = idx;
+    }
+
     // Variant SKU column match
     if (
       clean === "variantsku" ||
@@ -448,16 +468,34 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       clean === "productvariantsku" ||
       clean === "childsku" ||
       clean === "subsku" ||
+      (clean.includes("variant") && clean.includes("sku"))
+    ) {
+      colIndexVariantSku = idx;
+      hasExplicitVariantSkuCol = true;
+    } else if (
       clean === "sellersku" ||
       clean === "itemsku" ||
       clean === "sku" ||
       clean === "skucode" ||
-      clean === "skuid" ||
-      (clean.includes("variant") && clean.includes("sku"))
+      clean === "skuid"
     ) {
-      if (colIndexVariantSku === -1 || clean.includes("variant")) {
+      if (colIndexVariantSku === -1) {
         colIndexVariantSku = idx;
       }
+    }
+
+    // Description / Marketplace / Reference Party / Warehouse
+    if (clean === "description" || clean === "desc") {
+      colIndexDescription = idx;
+    }
+    if (clean === "marketplace" || clean === "channel") {
+      colIndexMarketplace = idx;
+    }
+    if (clean === "referenceparty" || clean === "refparty" || clean === "party") {
+      colIndexReferenceParty = idx;
+    }
+    if (clean === "warehouse" || clean === "godown") {
+      colIndexWarehouse = idx;
     }
 
     // Master SKU column match
@@ -606,8 +644,13 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   // Track standard indices so standard columns don't pollute dynamic attributes
   const standardIndices = new Set([
     colIndexVariantSku,
+    colIndexProductSku,
     colIndexMasterSku,
     colIndexProductName,
+    colIndexDescription,
+    colIndexMarketplace,
+    colIndexReferenceParty,
+    colIndexWarehouse,
     colIndexCategory,
     colIndexSubCategory,
     colIndexBrand,
@@ -666,11 +709,360 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   let updatedCount = 0;
   const affectedProducts = new Map();
 
+  // Helper: execute a single PostgreSQL bulk UPDATE "Product" for all staged scalar fields
+  const flushBulkProductUpdates = async (pendingProductUpdates) => {
+    if (pendingProductUpdates.size === 0) return;
+
+    const entries = Array.from(pendingProductUpdates.entries());
+    const ids = [];
+    const productNames = [];
+    const skus = [];
+    const masterSkus = [];
+    const categories = [];
+    const subCategories = [];
+    const brands = [];
+    const units = [];
+    const genders = [];
+    const hsnCodes = [];
+    const descriptions = [];
+    const marketplaces = [];
+    const referenceParties = [];
+    const mrps = [];
+    const rackAddresses = [];
+    const asins = [];
+    const myntraSkus = [];
+    const fsnCodes = [];
+    const sizeLists = [];
+    const gstRates = [];
+    const productCosts = [];
+    const dealerRates = [];
+    const retailRates = [];
+    const openingStocks = [];
+    const minimumStocks = [];
+    const reorderLevelStocks = [];
+    const productPointsList = [];
+    const availabilities = [];
+    const isPairedList = [];
+    const isActiveList = [];
+    const colorUpdates = [];
+
+    for (const [productId, staged] of entries) {
+      const d = staged.data || {};
+      ids.push(productId);
+      productNames.push(d.productName ?? null);
+      skus.push(d.sku ?? null);
+      masterSkus.push(d.masterSku ?? null);
+      categories.push(d.category ?? null);
+      subCategories.push(d.subCategory ?? null);
+      brands.push(d.brand ?? null);
+      units.push(d.unit ?? null);
+      genders.push(d.gender ?? null);
+      hsnCodes.push(d.hsnCode ?? null);
+      descriptions.push(d.description ?? null);
+      marketplaces.push(d.marketplace ?? null);
+      referenceParties.push(d.referenceParty ?? null);
+      mrps.push(d.mrp ?? null);
+      rackAddresses.push(d.rackAddress ?? null);
+      asins.push(d.asin ?? null);
+      myntraSkus.push(d.myntraSku ?? null);
+      fsnCodes.push(d.fsnCode ?? null);
+      sizeLists.push(staged.sizesChanged ? staged.sizes.join(", ") : null);
+      gstRates.push(d.gstRate ?? null);
+      productCosts.push(d.productCost ?? null);
+      dealerRates.push(d.dealerRate ?? null);
+      retailRates.push(d.retailRate ?? null);
+      openingStocks.push(d.openingStock ?? null);
+      minimumStocks.push(d.minimumStock ?? null);
+      reorderLevelStocks.push(d.reorderLevelStock ?? null);
+      productPointsList.push(d.productPoints ?? null);
+      availabilities.push(d.availability ?? null);
+      isPairedList.push(typeof d.isPaired === "boolean" ? d.isPaired : null);
+      isActiveList.push(typeof d.isActive === "boolean" ? d.isActive : null);
+
+      if (staged.colorsChanged) {
+        colorUpdates.push({ id: productId, colors: staged.colors });
+      }
+    }
+
+    await prisma.$executeRaw`
+      UPDATE "Product" AS p
+      SET
+        "productName" = COALESCE(v.product_name, p."productName"),
+        "sku" = COALESCE(v.sku, p."sku"),
+        "masterSku" = COALESCE(v.master_sku, p."masterSku"),
+        "category" = COALESCE(v.category, p."category"),
+        "subCategory" = COALESCE(v.sub_category, p."subCategory"),
+        "brand" = COALESCE(v.brand, p."brand"),
+        "unit" = COALESCE(v.unit, p."unit"),
+        "gender" = COALESCE(v.gender, p."gender"),
+        "hsnCode" = COALESCE(v.hsn_code, p."hsnCode"),
+        "description" = COALESCE(v.description, p."description"),
+        "marketplace" = COALESCE(v.marketplace, p."marketplace"),
+        "referenceParty" = COALESCE(v.reference_party, p."referenceParty"),
+        "mrp" = COALESCE(v.mrp, p."mrp"),
+        "rackAddress" = COALESCE(v.rack_address, p."rackAddress"),
+        "asin" = COALESCE(v.asin, p."asin"),
+        "myntraSku" = COALESCE(v.myntra_sku, p."myntraSku"),
+        "fsnCode" = COALESCE(v.fsn_code, p."fsnCode"),
+        "sizeList" = COALESCE(v.size_list, p."sizeList"),
+        "gstRate" = COALESCE(v.gst_rate, p."gstRate"),
+        "productCost" = COALESCE(v.product_cost, p."productCost"),
+        "dealerRate" = COALESCE(v.dealer_rate, p."dealerRate"),
+        "retailRate" = COALESCE(v.retail_rate, p."retailRate"),
+        "openingStock" = COALESCE(v.opening_stock, p."openingStock"),
+        "minimumStock" = COALESCE(v.minimum_stock, p."minimumStock"),
+        "reorderLevelStock" = COALESCE(v.reorder_level_stock, p."reorderLevelStock"),
+        "productPoints" = COALESCE(v.product_points, p."productPoints"),
+        "availability" = COALESCE(v.availability, p."availability"),
+        "isPaired" = COALESCE(v.is_paired, p."isPaired"),
+        "isActive" = COALESCE(v.is_active, p."isActive"),
+        "updatedAt" = NOW()
+      FROM unnest(
+        ${ids}::text[],
+        ${productNames}::text[],
+        ${skus}::text[],
+        ${masterSkus}::text[],
+        ${categories}::text[],
+        ${subCategories}::text[],
+        ${brands}::text[],
+        ${units}::text[],
+        ${genders}::text[],
+        ${hsnCodes}::text[],
+        ${descriptions}::text[],
+        ${marketplaces}::text[],
+        ${referenceParties}::text[],
+        ${mrps}::text[],
+        ${rackAddresses}::text[],
+        ${asins}::text[],
+        ${myntraSkus}::text[],
+        ${fsnCodes}::text[],
+        ${sizeLists}::text[],
+        ${gstRates}::double precision[],
+        ${productCosts}::double precision[],
+        ${dealerRates}::double precision[],
+        ${retailRates}::double precision[],
+        ${openingStocks}::integer[],
+        ${minimumStocks}::integer[],
+        ${reorderLevelStocks}::integer[],
+        ${productPointsList}::double precision[],
+        ${availabilities}::text[],
+        ${isPairedList}::boolean[],
+        ${isActiveList}::boolean[]
+      ) AS v(
+        id, product_name, sku, master_sku, category, sub_category, brand, unit,
+        gender, hsn_code, description, marketplace, reference_party, mrp,
+        rack_address, asin, myntra_sku, fsn_code, size_list, gst_rate,
+        product_cost, dealer_rate, retail_rate, opening_stock, minimum_stock,
+        reorder_level_stock, product_points, availability, is_paired, is_active
+      )
+      WHERE p."id" = v.id
+    `;
+
+    for (const cu of colorUpdates) {
+      await prisma.$executeRaw`
+        UPDATE "Product" SET "colors" = ${cu.colors}::text[] WHERE "id" = ${cu.id}
+      `;
+    }
+  };
+
+  // Helper: persist only genuinely new dropdown option values (avoids redundant upserts)
+  const flushNewDropdownOptions = async (uniqueOptionValues) => {
+    const hasAny = Object.values(uniqueOptionValues).some((s) => s.size > 0);
+    if (!hasAny) return;
+
+    const existingOpts = await prisma.dropdownOption.findMany({
+      where: { userId },
+      select: { field: true, value: true },
+    });
+    const existingSet = new Set(
+      existingOpts.map((o) => `${String(o.field || "").toLowerCase()}:${String(o.value || "").toLowerCase().trim()}`)
+    );
+
+    const tasks = [];
+    for (const [field, valSet] of Object.entries(uniqueOptionValues)) {
+      for (const val of valSet) {
+        const key = `${field.toLowerCase()}:${val.toLowerCase().trim()}`;
+        if (!existingSet.has(key)) {
+          tasks.push(() => upsertDropdownOption(userId, { field, value: val }));
+        }
+      }
+    }
+    for (let i = 0; i < tasks.length; i += 10) {
+      await Promise.all(tasks.slice(i, i + 10).map((fn) => fn()));
+    }
+  };
+
   // --------------------------------------------------------------------------
   // BRANCH A: Variant SKU Sheet (Creates new products/variants or updates existing)
   // --------------------------------------------------------------------------
   if (isVariantSheet) {
     const dataStartRow = headerRowIndex + 1;
+
+    // Collect only the Variant SKUs present in this sheet for fast targeted DB lookup
+    const sheetVariantSkusSet = new Set();
+    for (let r = dataStartRow; r < rows.length; r++) {
+      const row = rows[r];
+      if (!Array.isArray(row) || row.length === 0) continue;
+      const vSku = String(row[colIndexVariantSku] || "").trim();
+      if (vSku) sheetVariantSkusSet.add(vSku);
+    }
+    const sheetVariantSkus = Array.from(sheetVariantSkusSet);
+    const needsVariantAttrs =
+      colIndexColor !== -1 ||
+      colIndexSize !== -1 ||
+      colIndexGender !== -1 ||
+      dynamicAttributeCols.length > 0;
+
+    const variantInclude = {
+      product: {
+        include: needsVariantAttrs ? { attributes: true } : undefined,
+      },
+      ...(needsVariantAttrs
+        ? { attributes: { include: { productAttribute: true } } }
+        : {}),
+    };
+
+    // Prefetch all user products (for O(1) parent/SKU lookups without per-row findFirst)
+    // and targeted matched variants in parallel
+    const [allUserProducts, matchedVariants] = await Promise.all([
+      prisma.product.findMany({
+        where: { userId },
+        include: { attributes: true },
+      }),
+      sheetVariantSkus.length > 0
+        ? prisma.productVariant.findMany({
+            where: {
+              product: { userId },
+              variantSku: { in: sheetVariantSkus },
+            },
+            include: variantInclude,
+          })
+        : Promise.resolve([]),
+    ]);
+
+    const productByMasterMap = new Map();
+    const productBySkuMap = new Map();
+    const productByNameMap = new Map();
+    for (const p of allUserProducts) {
+      if (p.masterSku) productByMasterMap.set(p.masterSku.toLowerCase().trim(), p);
+      if (p.sku) productBySkuMap.set(p.sku.toLowerCase().trim(), p);
+      if (p.productName) productByNameMap.set(p.productName.toLowerCase().trim(), p);
+    }
+
+    const variantBySkuMap = new Map();
+    for (const v of matchedVariants) {
+      if (v.variantSku) {
+        variantBySkuMap.set(v.variantSku.toLowerCase().trim(), v);
+      }
+    }
+
+    // Fallback case-insensitive lookup only for SKUs not matched by exact case or parent SKU
+    const unmatchedSkus = sheetVariantSkus.filter((s) => {
+      const lower = s.toLowerCase();
+      if (variantBySkuMap.has(lower)) return false;
+      if (!hasExplicitVariantSkuCol && (productBySkuMap.has(lower) || productByMasterMap.has(lower))) {
+        return false;
+      }
+      return true;
+    });
+    if (unmatchedSkus.length > 0 && unmatchedSkus.length <= 200) {
+      const ciVariants = await prisma.productVariant.findMany({
+        where: {
+          product: { userId },
+          OR: unmatchedSkus.map((s) => ({
+            variantSku: { equals: s, mode: "insensitive" },
+          })),
+        },
+        include: variantInclude,
+      });
+      for (const v of ciVariants) {
+        if (v.variantSku) {
+          variantBySkuMap.set(v.variantSku.toLowerCase().trim(), v);
+        }
+      }
+    }
+
+    const afterPrefetchMs = Date.now();
+    const startTotalMs = Date.now();
+    const pendingVariantUpdatesList = [];
+    const pendingAttrUpdatesList = [];
+    const pendingAttrCreatesList = [];
+    const pendingProductUpdates = new Map();
+    const pendingNewProductsMap = new Map();
+    const pendingProductAttrsToCreate = new Map();
+    const pendingNewVariantsList = [];
+    const newProductKeysNeedingSync = new Set();
+    const pendingAsinImports = new Map();
+    const uniqueOptionValues = {
+      category: new Set(),
+      brand: new Set(),
+      unit: new Set(),
+      gender: new Set(),
+      rackAddress: new Set(),
+    };
+    const productsNeedingInventorySync = new Set();
+
+    const runInBatches = async (tasks, batchSize = 25) => {
+      for (let i = 0; i < tasks.length; i += batchSize) {
+        await Promise.all(tasks.slice(i, i + batchSize).map((fn) => fn()));
+      }
+    };
+
+    const stageProductChanges = (product, fields) => {
+      const stagedProduct = pendingProductUpdates.get(product.id) || {
+        colors: Array.isArray(product.colors) ? [...product.colors] : [],
+        sizes: product.sizeList
+          ? product.sizeList.split(",").map((s) => s.trim()).filter(Boolean)
+          : [],
+        colorsChanged: false,
+        sizesChanged: false,
+        data: {},
+      };
+      if (fields.color && !stagedProduct.colors.includes(fields.color)) {
+        stagedProduct.colors.push(fields.color);
+        stagedProduct.colorsChanged = true;
+      }
+      if (fields.size && !stagedProduct.sizes.includes(fields.size)) {
+        stagedProduct.sizes.push(fields.size);
+        stagedProduct.sizesChanged = true;
+      }
+      if (fields.productName && fields.productName !== (product.productName || "")) stagedProduct.data.productName = fields.productName;
+      if (colIndexProductSku !== -1 && fields.productSku && fields.productSku !== (product.sku || "")) stagedProduct.data.sku = fields.productSku;
+      if (colIndexMasterSku !== -1 && fields.masterSku && fields.masterSku !== (product.masterSku || "")) stagedProduct.data.masterSku = fields.masterSku;
+      if (fields.category && fields.category !== (product.category || "")) stagedProduct.data.category = fields.category;
+      if (fields.subCategory && fields.subCategory !== (product.subCategory || "")) stagedProduct.data.subCategory = fields.subCategory;
+      if (fields.brand && fields.brand !== (product.brand || "")) stagedProduct.data.brand = fields.brand;
+      if (fields.unit && fields.unit !== (product.unit || "")) stagedProduct.data.unit = fields.unit;
+      if (fields.gender && fields.gender !== (product.gender || "")) stagedProduct.data.gender = fields.gender;
+      if (fields.hsnCode && fields.hsnCode !== (product.hsnCode || "")) stagedProduct.data.hsnCode = fields.hsnCode;
+      if (fields.description && fields.description !== (product.description || "")) stagedProduct.data.description = fields.description;
+      if (fields.marketplace && fields.marketplace !== (product.marketplace || "")) stagedProduct.data.marketplace = fields.marketplace;
+      if (fields.referenceParty && fields.referenceParty !== (product.referenceParty || "")) stagedProduct.data.referenceParty = fields.referenceParty;
+      if (fields.gstRate !== null && fields.gstRate !== product.gstRate) stagedProduct.data.gstRate = fields.gstRate;
+      if (fields.cost > 0 && fields.cost !== product.productCost) stagedProduct.data.productCost = fields.cost;
+      if (fields.dealerRate > 0 && fields.dealerRate !== product.dealerRate) stagedProduct.data.dealerRate = fields.dealerRate;
+      if (fields.retailRate > 0 && fields.retailRate !== product.retailRate) stagedProduct.data.retailRate = fields.retailRate;
+      if (fields.mrp && fields.mrp !== (product.mrp || "")) stagedProduct.data.mrp = fields.mrp;
+      if (fields.openingStock > 0 && fields.openingStock !== product.openingStock) stagedProduct.data.openingStock = fields.openingStock;
+      if (fields.minStock > 0 && fields.minStock !== product.minimumStock) stagedProduct.data.minimumStock = fields.minStock;
+      if (fields.reorderStock > 0 && fields.reorderStock !== product.reorderLevelStock) stagedProduct.data.reorderLevelStock = fields.reorderStock;
+      if (fields.rackAddress && fields.rackAddress !== (product.rackAddress || "")) stagedProduct.data.rackAddress = fields.rackAddress;
+      if (fields.asin && fields.asin !== (product.asin || "")) stagedProduct.data.asin = fields.asin;
+      if (fields.myntraSku && fields.myntraSku !== (product.myntraSku || "")) stagedProduct.data.myntraSku = fields.myntraSku;
+      if (fields.fsnCode && fields.fsnCode !== (product.fsnCode || "")) stagedProduct.data.fsnCode = fields.fsnCode;
+      if (fields.productPoints !== null && fields.productPoints !== product.productPoints) stagedProduct.data.productPoints = fields.productPoints;
+      if (typeof fields.isPaired === "boolean" && fields.isPaired !== product.isPaired) stagedProduct.data.isPaired = fields.isPaired;
+      if (fields.availability && fields.availability !== (product.availability || "")) stagedProduct.data.availability = fields.availability;
+      if (typeof fields.isActive === "boolean" && fields.isActive !== product.isActive) stagedProduct.data.isActive = fields.isActive;
+
+      if (
+        stagedProduct.colorsChanged ||
+        stagedProduct.sizesChanged ||
+        Object.keys(stagedProduct.data).length > 0
+      ) {
+        pendingProductUpdates.set(product.id, stagedProduct);
+      }
+    };
 
     for (let rowNum = dataStartRow; rowNum < rows.length; rowNum++) {
       const row = rows[rowNum];
@@ -679,6 +1071,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const variantSkuRaw = colIndexVariantSku !== -1 ? row[colIndexVariantSku] : "";
       const variantSku = String(variantSkuRaw || "").trim();
       if (!variantSku) continue;
+
+      const productSku = colIndexProductSku !== -1 ? String(row[colIndexProductSku] || "").trim() : "";
 
       const masterSkuRaw = colIndexMasterSku !== -1 ? row[colIndexMasterSku] : "";
       let masterSku = String(masterSkuRaw || "").trim();
@@ -696,10 +1090,12 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const size = colIndexSize !== -1 ? String(row[colIndexSize] || "").trim() : "";
       const gender = colIndexGender !== -1 ? String(row[colIndexGender] || "").trim() : "";
       const hsnCode = colIndexHsnCode !== -1 ? String(row[colIndexHsnCode] || "").trim() : "";
+      const description = colIndexDescription !== -1 ? String(row[colIndexDescription] || "").trim() : "";
+      const marketplace = colIndexMarketplace !== -1 ? String(row[colIndexMarketplace] || "").trim() : "";
+      const referenceParty = colIndexReferenceParty !== -1 ? String(row[colIndexReferenceParty] || "").trim() : "";
       const gstRateRaw = colIndexGstRate !== -1 ? row[colIndexGstRate] : null;
       const gstRate = gstRateRaw !== null && gstRateRaw !== "" ? parseFloat(gstRateRaw) || null : null;
       const cost = colIndexCost !== -1 ? parseFloat(row[colIndexCost]) || 0 : 0;
-      const salesRate = colIndexSalesRate !== -1 ? parseFloat(row[colIndexSalesRate]) || 0 : 0;
       const dealerRate = colIndexDealerRate !== -1 ? parseFloat(row[colIndexDealerRate]) || 0 : 0;
       const retailRate = colIndexRetailRate !== -1 ? parseFloat(row[colIndexRetailRate]) || 0 : 0;
       const mrp = colIndexMrp !== -1 && row[colIndexMrp] ? String(row[colIndexMrp]).trim() : null;
@@ -707,60 +1103,58 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const openingRate = colIndexOpeningRate !== -1 ? parseFloat(row[colIndexOpeningRate]) || 0 : 0;
       const reorderStock = colIndexReorderStock !== -1 ? parseInt(row[colIndexReorderStock], 10) || 0 : 0;
       const minStock = colIndexMinStock !== -1 ? parseInt(row[colIndexMinStock], 10) || 0 : 0;
+      const productPointsRaw = colIndexProductPoints !== -1 ? row[colIndexProductPoints] : null;
+      const productPoints =
+        productPointsRaw !== null && productPointsRaw !== "" && !Number.isNaN(Number(productPointsRaw))
+          ? parseFloat(productPointsRaw)
+          : null;
+      const isPairedRaw = colIndexIsPaired !== -1 ? String(row[colIndexIsPaired] || "").trim().toLowerCase() : "";
+      const isPaired = isPairedRaw ? ["yes", "true", "1"].includes(isPairedRaw) : null;
+      const availability = colIndexAvailability !== -1 ? String(row[colIndexAvailability] || "").trim() : "";
+      const activeRaw = colIndexActive !== -1 ? String(row[colIndexActive] || "").trim().toLowerCase() : "";
+      const isActive = activeRaw ? ["yes", "true", "1", "active"].includes(activeRaw) : null;
       const asin = colIndexAsin !== -1 ? String(row[colIndexAsin] || "").trim() : "";
       const myntraSku = colIndexMyntraSku !== -1 ? String(row[colIndexMyntraSku] || "").trim() : "";
       const fsnCode = colIndexFsnCode !== -1 ? String(row[colIndexFsnCode] || "").trim() : "";
       const rackAddress = colIndexRack !== -1 ? String(row[colIndexRack] || "").trim() : "";
 
       try {
-        // Find existing variant in DB for this user's products
-        const existingVariant = await prisma.productVariant.findFirst({
-          where: {
-            variantSku: { equals: variantSku, mode: "insensitive" },
-            product: { userId },
-          },
-          include: {
-            product: {
-              include: {
-                attributes: true,
-              },
-            },
-            attributes: {
-              include: {
-                productAttribute: true,
-              },
-            },
-          },
-        });
+        // O(1) lookup from prefetched variants map
+        const existingVariant = variantBySkuMap.get(variantSku.toLowerCase()) || null;
 
         let product = null;
 
         if (existingVariant) {
           product = existingVariant.product;
 
-          // 1. Update Variant fields
+          // 1. Update Variant fields only if changed
           const variantUpdateData = {};
-          if (asin) variantUpdateData.asin = asin;
-          if (myntraSku) variantUpdateData.myntraSku = myntraSku;
-          if (fsnCode) variantUpdateData.fsnCode = fsnCode;
-          if (rackAddress) variantUpdateData.rackAddress = rackAddress;
-          variantUpdateData.isActive = true;
+          if (asin && asin !== (existingVariant.asin || "")) variantUpdateData.asin = asin;
+          if (myntraSku && myntraSku !== (existingVariant.myntraSku || "")) variantUpdateData.myntraSku = myntraSku;
+          if (fsnCode && fsnCode !== (existingVariant.fsnCode || "")) variantUpdateData.fsnCode = fsnCode;
+          if (rackAddress && rackAddress !== (existingVariant.rackAddress || "")) variantUpdateData.rackAddress = rackAddress;
+          if (existingVariant.isActive === false) variantUpdateData.isActive = true;
 
           if (Object.keys(variantUpdateData).length > 0) {
-            await prisma.productVariant.update({
-              where: { id: existingVariant.id },
-              data: variantUpdateData,
+            pendingVariantUpdatesList.push({
+              id: existingVariant.id,
+              asin: variantUpdateData.asin ?? null,
+              myntraSku: variantUpdateData.myntraSku ?? null,
+              fsnCode: variantUpdateData.fsnCode ?? null,
+              rackAddress: variantUpdateData.rackAddress ?? null,
+              isActive: variantUpdateData.isActive ?? null,
             });
           }
 
           // 2. Ensure parent product has attributes (Colour, Size, Gender)
-          let colorAttr = product.attributes.find((a) =>
+          const prodAttrs = Array.isArray(product.attributes) ? product.attributes : [];
+          let colorAttr = prodAttrs.find((a) =>
             ["colour", "color"].includes(a.attributeName.toLowerCase().trim())
           );
-          let sizeAttr = product.attributes.find((a) =>
+          let sizeAttr = prodAttrs.find((a) =>
             ["size"].includes(a.attributeName.toLowerCase().trim())
           );
-          let genderAttr = product.attributes.find((a) =>
+          let genderAttr = prodAttrs.find((a) =>
             ["gender"].includes(a.attributeName.toLowerCase().trim())
           );
 
@@ -768,24 +1162,25 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             colorAttr = await prisma.productAttribute.create({
               data: { productId: product.id, userId, attributeName: "Colour" },
             });
-            product.attributes.push(colorAttr);
+            prodAttrs.push(colorAttr);
           }
           if (!sizeAttr && size) {
             sizeAttr = await prisma.productAttribute.create({
               data: { productId: product.id, userId, attributeName: "Size" },
             });
-            product.attributes.push(sizeAttr);
+            prodAttrs.push(sizeAttr);
           }
           if (!genderAttr && gender) {
             genderAttr = await prisma.productAttribute.create({
               data: { productId: product.id, userId, attributeName: "Gender" },
             });
-            product.attributes.push(genderAttr);
+            prodAttrs.push(genderAttr);
           }
 
-          // 3. Update variant attribute values
+          // 3. Update variant attribute values only if changed or missing
+          const varAttrs = Array.isArray(existingVariant.attributes) ? existingVariant.attributes : [];
           if (color && colorAttr) {
-            const hasCol = existingVariant.attributes.find(
+            const hasCol = varAttrs.find(
               (a) =>
                 a.productAttributeId === colorAttr.id ||
                 ["colour", "color"].includes(
@@ -793,23 +1188,20 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 )
             );
             if (hasCol) {
-              await prisma.productVariantAttribute.update({
-                where: { id: hasCol.id },
-                data: { attributeValue: color },
-              });
+              if ((hasCol.attributeValue || "") !== color) {
+                pendingAttrUpdatesList.push({ id: hasCol.id, attributeValue: color });
+              }
             } else {
-              await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: existingVariant.id,
-                  productAttributeId: colorAttr.id,
-                  attributeValue: color,
-                },
+              pendingAttrCreatesList.push({
+                productVariantId: existingVariant.id,
+                productAttributeId: colorAttr.id,
+                attributeValue: color,
               });
             }
           }
 
           if (size && sizeAttr) {
-            const hasSz = existingVariant.attributes.find(
+            const hasSz = varAttrs.find(
               (a) =>
                 a.productAttributeId === sizeAttr.id ||
                 ["size"].includes(
@@ -817,24 +1209,21 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 )
             );
             if (hasSz) {
-              await prisma.productVariantAttribute.update({
-                where: { id: hasSz.id },
-                data: { attributeValue: size },
-              });
+              if ((hasSz.attributeValue || "") !== size) {
+                pendingAttrUpdatesList.push({ id: hasSz.id, attributeValue: size });
+              }
             } else {
-              await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: existingVariant.id,
-                  productAttributeId: sizeAttr.id,
-                  userId: product.userId || userId,
-                  attributeValue: size,
-                },
+              pendingAttrCreatesList.push({
+                productVariantId: existingVariant.id,
+                productAttributeId: sizeAttr.id,
+                userId: product.userId || userId,
+                attributeValue: size,
               });
             }
           }
 
           if (gender && genderAttr) {
-            const hasG = existingVariant.attributes.find(
+            const hasG = varAttrs.find(
               (a) =>
                 a.productAttributeId === genderAttr.id ||
                 ["gender"].includes(
@@ -842,18 +1231,15 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                 )
             );
             if (hasG) {
-              await prisma.productVariantAttribute.update({
-                where: { id: hasG.id },
-                data: { attributeValue: gender },
-              });
+              if ((hasG.attributeValue || "") !== gender) {
+                pendingAttrUpdatesList.push({ id: hasG.id, attributeValue: gender });
+              }
             } else {
-              await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: existingVariant.id,
-                  productAttributeId: genderAttr.id,
-                  userId: product.userId || userId,
-                  attributeValue: gender,
-                },
+              pendingAttrCreatesList.push({
+                productVariantId: existingVariant.id,
+                productAttributeId: genderAttr.id,
+                userId: product.userId || userId,
+                attributeValue: gender,
               });
             }
           }
@@ -863,7 +1249,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             const val = String(row[dynCol.colIndex] || "").trim();
             if (!val) continue;
 
-            let pAttr = product.attributes.find(
+            let pAttr = prodAttrs.find(
               (a) =>
                 a.attributeName.toLowerCase().trim() ===
                 dynCol.headerName.toLowerCase().trim()
@@ -876,10 +1262,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
                   attributeName: dynCol.headerName,
                 },
               });
-              product.attributes.push(pAttr);
+              prodAttrs.push(pAttr);
             }
 
-            const hasAttr = existingVariant.attributes.find(
+            const hasAttr = varAttrs.find(
               (a) =>
                 a.productAttributeId === pAttr.id ||
                 a.productAttribute?.attributeName?.toLowerCase().trim() ===
@@ -887,300 +1273,556 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             );
 
             if (hasAttr) {
-              await prisma.productVariantAttribute.update({
-                where: { id: hasAttr.id },
-                data: { attributeValue: val },
-              });
+              if ((hasAttr.attributeValue || "") !== val) {
+                pendingAttrUpdatesList.push({ id: hasAttr.id, attributeValue: val });
+              }
             } else {
-              await prisma.productVariantAttribute.create({
-                data: {
-                  productVariantId: existingVariant.id,
-                  productAttributeId: pAttr.id,
-                  userId: product.userId || userId,
-                  attributeValue: val,
-                },
+              pendingAttrCreatesList.push({
+                productVariantId: existingVariant.id,
+                productAttributeId: pAttr.id,
+                userId: product.userId || userId,
+                attributeValue: val,
               });
             }
           }
 
-          // 5. Update parent product summary fields
-          const existingColors = Array.isArray(product.colors) ? product.colors : [];
-          const updatedColors = color && !existingColors.includes(color)
-            ? [...existingColors, color]
-            : existingColors;
-
-          const existingSizes = product.sizeList
-            ? product.sizeList.split(",").map((s) => s.trim()).filter(Boolean)
-            : [];
-          const updatedSizes = size && !existingSizes.includes(size)
-            ? [...existingSizes, size]
-            : existingSizes;
-
-          const productDataToUpdate = {
-            colors: updatedColors,
-            sizeList: updatedSizes.join(", "),
-          };
-          if (category) productDataToUpdate.category = category;
-          if (subCategory) productDataToUpdate.subCategory = subCategory;
-          if (brand) productDataToUpdate.brand = brand;
-          if (unit) productDataToUpdate.unit = unit;
-          if (gender) productDataToUpdate.gender = gender;
-          if (hsnCode) productDataToUpdate.hsnCode = hsnCode;
-          if (gstRate !== null) productDataToUpdate.gstRate = gstRate;
-          if (cost > 0) productDataToUpdate.productCost = cost;
-          if (salesRate > 0) productDataToUpdate.salesRate = salesRate;
-          if (dealerRate > 0) productDataToUpdate.dealerRate = dealerRate;
-          if (retailRate > 0) productDataToUpdate.retailRate = retailRate;
-          if (mrp) productDataToUpdate.mrp = mrp;
-          if (openingStock > 0) productDataToUpdate.openingStock = openingStock;
-          if (minStock > 0) productDataToUpdate.minimumStock = minStock;
-          if (reorderStock > 0) productDataToUpdate.reorderLevelStock = reorderStock;
-          if (rackAddress) productDataToUpdate.rackAddress = rackAddress;
-          if (asin) productDataToUpdate.asin = asin;
-          if (myntraSku) productDataToUpdate.myntraSku = myntraSku;
-          if (fsnCode) productDataToUpdate.fsnCode = fsnCode;
-
-          await prisma.product.update({
-            where: { id: product.id },
-            data: productDataToUpdate,
+          // 5. Stage parent product summary updates only for changed fields
+          stageProductChanges(product, {
+            color,
+            size,
+            productName,
+            productSku,
+            masterSku,
+            category,
+            subCategory,
+            brand,
+            unit,
+            gender,
+            hsnCode,
+            description,
+            marketplace,
+            referenceParty,
+            gstRate,
+            cost,
+            dealerRate,
+            retailRate,
+            mrp,
+            openingStock,
+            minStock,
+            reorderStock,
+            rackAddress,
+            asin,
+            myntraSku,
+            fsnCode,
+            productPoints,
+            isPaired,
+            availability,
+            isActive,
           });
 
           updatedCount++;
+        } else if (
+          !hasExplicitVariantSkuCol &&
+          (productBySkuMap.has(variantSku.toLowerCase()) ||
+            productByMasterMap.has(variantSku.toLowerCase()) ||
+            productByMasterMap.has(masterSku.toLowerCase()))
+        ) {
+          // Uploaded using SKU* (parent product SKU) without a Variant SKU column:
+          // Update the parent product directly instead of creating bogus duplicate variants
+          product =
+            productBySkuMap.get(variantSku.toLowerCase()) ||
+            productByMasterMap.get(variantSku.toLowerCase()) ||
+            productByMasterMap.get(masterSku.toLowerCase());
+
+          stageProductChanges(product, {
+            color,
+            size,
+            productName,
+            productSku: productSku || variantSku,
+            masterSku: colIndexMasterSku !== -1 ? masterSku : "",
+            category,
+            subCategory,
+            brand,
+            unit,
+            gender,
+            hsnCode,
+            description,
+            marketplace,
+            referenceParty,
+            gstRate,
+            cost,
+            dealerRate,
+            retailRate,
+            mrp,
+            openingStock,
+            minStock,
+            reorderStock,
+            rackAddress,
+            asin,
+            myntraSku,
+            fsnCode,
+            productPoints,
+            isPaired,
+            availability,
+            isActive,
+          });
+          updatedCount++;
+          affectedProducts.set(product.id, product);
+          if (colIndexOpeningStock !== -1 && openingStock > 0) {
+            productsNeedingInventorySync.add(product.id);
+          }
+          if (category) uniqueOptionValues.category.add(category);
+          if (brand) uniqueOptionValues.brand.add(brand);
+          if (unit) uniqueOptionValues.unit.add(unit);
+          if (gender) uniqueOptionValues.gender.add(gender);
+          if (rackAddress) uniqueOptionValues.rackAddress.add(rackAddress);
+          continue;
         } else {
           // ==================================================================
-          // VARIANT DOES NOT EXIST -> CREATE NEW PRODUCT & VARIANT
+          // VARIANT DOES NOT EXIST -> STAGE NEW PRODUCT & VARIANT FOR BULK CREATE
           // ==================================================================
-          product = await prisma.product.findFirst({
-            where: {
-              userId,
-              OR: [
-                { masterSku: { equals: masterSku, mode: "insensitive" } },
-                { sku: { equals: masterSku, mode: "insensitive" } },
-                ...(productName ? [{ productName: { equals: productName, mode: "insensitive" } }] : []),
-              ],
-            },
-            include: {
-              attributes: true,
-            },
-          });
+          product =
+            productByMasterMap.get(masterSku.toLowerCase()) ||
+            productBySkuMap.get(masterSku.toLowerCase()) ||
+            (productSku ? productBySkuMap.get(productSku.toLowerCase()) : null) ||
+            (productName ? productByNameMap.get(productName.toLowerCase()) : null) ||
+            null;
 
           if (!product) {
+            const newKey = masterSku.toLowerCase();
             const finalProductName = productName || masterSku || variantSku;
-            product = await prisma.product.create({
-              data: {
-                userId,
-                productName: finalProductName,
-                masterSku,
-                sku: masterSku,
-                category: category || "General",
-                subCategory: subCategory || null,
-                brand: brand || null,
-                unit: unit || "Pcs",
-                gender: gender || null,
-                hsnCode: hsnCode || null,
-                gstRate: gstRate || null,
-                productCost: cost || openingRate || 0,
-                salesRate: salesRate || 0,
-                dealerRate: dealerRate || 0,
-                retailRate: retailRate || 0,
-                mrp: mrp || null,
-                openingStock: openingStock || 0,
-                minimumStock: minStock || 0,
-                reorderLevelStock: reorderStock || 0,
-                rackAddress: rackAddress || null,
-                asin: asin || null,
-                myntraSku: myntraSku || null,
-                fsnCode: fsnCode || null,
-                isActive: true,
-                colors: color ? [color] : [],
-                sizeList: size || null,
-              },
-              include: {
-                attributes: true,
-              },
-            });
-          } else {
-            const existingColors = Array.isArray(product.colors) ? product.colors : [];
-            const updatedColors = color && !existingColors.includes(color)
-              ? [...existingColors, color]
-              : existingColors;
-
-            const existingSizes = product.sizeList
-              ? product.sizeList.split(",").map((s) => s.trim()).filter(Boolean)
-              : [];
-            const updatedSizes = size && !existingSizes.includes(size)
-              ? [...existingSizes, size]
-              : existingSizes;
-
-            const updateFields = {
-              colors: updatedColors,
-              sizeList: updatedSizes.join(", "),
-            };
-            if (category) updateFields.category = category;
-            if (subCategory) updateFields.subCategory = subCategory;
-            if (brand) updateFields.brand = brand;
-            if (unit) updateFields.unit = unit;
-            if (gender) updateFields.gender = gender;
-            if (hsnCode) updateFields.hsnCode = hsnCode;
-            if (gstRate !== null) updateFields.gstRate = gstRate;
-            if (cost > 0) updateFields.productCost = cost;
-            if (salesRate > 0) updateFields.salesRate = salesRate;
-            if (dealerRate > 0) updateFields.dealerRate = dealerRate;
-            if (retailRate > 0) updateFields.retailRate = retailRate;
-            if (mrp) updateFields.mrp = mrp;
-            if (openingStock > 0) updateFields.openingStock = openingStock;
-            if (minStock > 0) updateFields.minimumStock = minStock;
-            if (reorderStock > 0) updateFields.reorderLevelStock = reorderStock;
-            if (rackAddress) updateFields.rackAddress = rackAddress;
-            if (asin) updateFields.asin = asin;
-            if (myntraSku) updateFields.myntraSku = myntraSku;
-            if (fsnCode) updateFields.fsnCode = fsnCode;
-
-            await prisma.product.update({
-              where: { id: product.id },
-              data: updateFields,
-            });
-          }
-
-          // Ensure product attributes (Colour, Size, Gender)
-          let colorAttr = product.attributes.find((a) =>
-            ["colour", "color"].includes(a.attributeName.toLowerCase().trim())
-          );
-          let sizeAttr = product.attributes.find((a) =>
-            ["size"].includes(a.attributeName.toLowerCase().trim())
-          );
-          let genderAttr = product.attributes.find((a) =>
-            ["gender"].includes(a.attributeName.toLowerCase().trim())
-          );
-
-          if (!colorAttr && color) {
-            colorAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, userId, attributeName: "Colour" },
-            });
-            product.attributes.push(colorAttr);
-          }
-          if (!sizeAttr && size) {
-            sizeAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, userId, attributeName: "Size" },
-            });
-            product.attributes.push(sizeAttr);
-          }
-          if (!genderAttr && gender) {
-            genderAttr = await prisma.productAttribute.create({
-              data: { productId: product.id, userId, attributeName: "Gender" },
-            });
-            product.attributes.push(genderAttr);
-          }
-
-          // Create the new variant
-          const createdVariant = await prisma.productVariant.create({
-            data: {
-              productId: product.id,
+            const newProdData = {
               userId,
-              variantSku,
+              productName: finalProductName,
+              masterSku,
+              sku: productSku || masterSku,
+              category: category || "General",
+              subCategory: subCategory || null,
+              brand: brand || null,
+              unit: unit || "Pcs",
+              gender: gender || null,
+              hsnCode: hsnCode || null,
+              description: description || null,
+              marketplace: marketplace || "All",
+              referenceParty: referenceParty || null,
+              gstRate: gstRate || null,
+              productCost: cost || openingRate || 0,
+              dealerRate: dealerRate || 0,
+              retailRate: retailRate || 0,
+              mrp: mrp || null,
+              openingStock: openingStock || 0,
+              minimumStock: minStock || 0,
+              reorderLevelStock: reorderStock || 0,
+              rackAddress: rackAddress || null,
               asin: asin || null,
               myntraSku: myntraSku || null,
               fsnCode: fsnCode || null,
-              rackAddress: rackAddress || null,
-              isActive: true,
-            },
-          });
+              isActive: isActive !== null ? isActive : true,
+              colors: color ? [color] : [],
+              sizeList: size || null,
+            };
+            product = {
+              _isNew: true,
+              __newKey: newKey,
+              id: null,
+              ...newProdData,
+              attributes: [],
+            };
+            pendingNewProductsMap.set(newKey, { data: newProdData, ref: product });
+            if (product.masterSku) productByMasterMap.set(product.masterSku.toLowerCase().trim(), product);
+            if (product.sku) productBySkuMap.set(product.sku.toLowerCase().trim(), product);
+            if (product.productName) productByNameMap.set(product.productName.toLowerCase().trim(), product);
+          } else if (product._isNew) {
+            const np = pendingNewProductsMap.get(product.__newKey);
+            if (np) {
+              if (color && !np.data.colors.includes(color)) np.data.colors.push(color);
+              if (size) {
+                const szArr = np.data.sizeList
+                  ? np.data.sizeList.split(",").map((s) => s.trim()).filter(Boolean)
+                  : [];
+                if (!szArr.includes(size)) {
+                  szArr.push(size);
+                  np.data.sizeList = szArr.join(", ");
+                }
+              }
+            }
+          } else {
+            stageProductChanges(product, {
+              color,
+              size,
+              productName,
+              productSku,
+              masterSku,
+              category,
+              subCategory,
+              brand,
+              unit,
+              gender,
+              hsnCode,
+              description,
+              marketplace,
+              referenceParty,
+              gstRate,
+              cost,
+              dealerRate,
+              retailRate,
+              mrp,
+              openingStock,
+              minStock,
+              reorderStock,
+              rackAddress,
+              asin,
+              myntraSku,
+              fsnCode,
+              productPoints,
+              isPaired,
+              availability,
+              isActive,
+            });
+          }
 
-          // Link variant attributes
-          if (color && colorAttr) {
-            await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: colorAttr.id,
-                userId,
-                attributeValue: color,
-              },
-            });
-          }
-          if (size && sizeAttr) {
-            await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: sizeAttr.id,
-                userId,
-                attributeValue: size,
-              },
-            });
-          }
-          if (gender && genderAttr) {
-            await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: genderAttr.id,
-                userId,
-                attributeValue: gender,
-              },
-            });
+          if (!Array.isArray(product.attributes)) {
+            product.attributes = [];
           }
 
-          // Link dynamic attributes
+          // Collect desired attributes for this new variant (created in bulk after loop)
+          const attrEntries = [];
+          if (color) attrEntries.push({ attrName: "Colour", matchNames: ["colour", "color"], val: color });
+          if (size) attrEntries.push({ attrName: "Size", matchNames: ["size"], val: size });
+          if (gender) attrEntries.push({ attrName: "Gender", matchNames: ["gender"], val: gender });
           for (const dynCol of dynamicAttributeCols) {
             const val = String(row[dynCol.colIndex] || "").trim();
-            if (!val) continue;
-
-            let pAttr = product.attributes.find(
-              (a) =>
-                a.attributeName.toLowerCase().trim() ===
-                dynCol.headerName.toLowerCase().trim()
-            );
-            if (!pAttr) {
-              pAttr = await prisma.productAttribute.create({
-                data: {
-                  productId: product.id,
-                  userId: product.userId || userId,
-                  attributeName: dynCol.headerName,
-                },
+            if (val) {
+              attrEntries.push({
+                attrName: dynCol.headerName,
+                matchNames: [dynCol.headerName.toLowerCase().trim()],
+                val,
               });
-              product.attributes.push(pAttr);
             }
-
-            await prisma.productVariantAttribute.create({
-              data: {
-                productVariantId: createdVariant.id,
-                productAttributeId: pAttr.id,
-                attributeValue: val,
-              },
-            });
           }
+
+          for (const entry of attrEntries) {
+            const existingAttr = product.attributes.find((a) =>
+              entry.matchNames.includes(a.attributeName.toLowerCase().trim())
+            );
+            if (!existingAttr) {
+              const pKey = product._isNew ? `new:${product.__newKey}` : `id:${product.id}`;
+              const attrKey = `${pKey}::${entry.attrName.toLowerCase()}`;
+              if (!pendingProductAttrsToCreate.has(attrKey)) {
+                pendingProductAttrsToCreate.set(attrKey, {
+                  productRef: product,
+                  attributeName: entry.attrName,
+                });
+              }
+            }
+          }
+
+          pendingNewVariantsList.push({
+            productRef: product,
+            variantSku,
+            asin: asin || null,
+            myntraSku: myntraSku || null,
+            fsnCode: fsnCode || null,
+            rackAddress: rackAddress || null,
+            attrEntries,
+          });
 
           importedCount++;
         }
 
-        // Sync ASIN to AsinImport if present
+        // Stage ASIN to AsinImport for bulk sync after loop
         if (asin && asin.trim()) {
-          try {
-            await upsertAsinImport({
-              userId,
-              asin: asin.trim(),
-              sku: variantSku,
-              rackAddress: rackAddress || null,
-              generateBarcode: "No",
-            });
-          } catch (asinErr) {
-            console.error("Failed to sync imported ASIN to AsinImport:", asinErr);
-          }
+          pendingAsinImports.set(asin.trim().toLowerCase(), {
+            asin: asin.trim(),
+            sku: variantSku,
+            rackAddress: rackAddress || null,
+            generateBarcode: "No",
+          });
         }
 
-        // Auto persist dropdown options and sync inventory
-        await autoPersistProductOptions(userId, {
-          category: product.category || category,
-          brand: product.brand || brand,
-          unit: product.unit || unit,
-          gender: product.gender || gender,
-          rackAddress: rackAddress || product.rackAddress,
-        });
-        await syncProductInventoryService(product.id, userId);
+        // Stage deduplicated dropdown options & inventory sync after loop
+        if (!existingVariant) {
+          if (product._isNew) {
+            newProductKeysNeedingSync.add(product.__newKey);
+          } else if (product.id) {
+            productsNeedingInventorySync.add(product.id);
+          }
+        } else if (colIndexOpeningStock !== -1 && openingStock > 0 && openingStock !== product.openingStock) {
+          productsNeedingInventorySync.add(product.id);
+        }
+        if (category) uniqueOptionValues.category.add(category);
+        if (brand) uniqueOptionValues.brand.add(brand);
+        if (unit) uniqueOptionValues.unit.add(unit);
+        if (gender) uniqueOptionValues.gender.add(gender);
+        if (rackAddress) uniqueOptionValues.rackAddress.add(rackAddress);
 
-        affectedProducts.set(product.id, product);
+        if (!product._isNew && product.id) {
+          affectedProducts.set(product.id, product);
+        }
       } catch (rowErr) {
         errors.push({ row: rowNum + 1, variantSku, error: rowErr.message });
       }
     }
+
+    const afterLoopMs = Date.now();
+
+    // Step 1: Bulk-create any brand-new parent products and resolve their DB IDs
+    if (pendingNewProductsMap.size > 0) {
+      const newProductPayloads = Array.from(pendingNewProductsMap.values()).map((entry) => entry.data);
+      await prisma.product.createMany({
+        data: newProductPayloads,
+        skipDuplicates: true,
+      });
+      const createdProds = await prisma.product.findMany({
+        where: {
+          userId,
+          masterSku: { in: newProductPayloads.map((p) => p.masterSku) },
+        },
+        include: { attributes: true },
+      });
+      for (const cp of createdProds) {
+        const entry = pendingNewProductsMap.get(cp.masterSku.toLowerCase());
+        if (entry) {
+          entry.ref.id = cp.id;
+          entry.ref.attributes = cp.attributes || [];
+          entry.ref._isNew = false;
+        }
+        affectedProducts.set(cp.id, cp);
+        if (newProductKeysNeedingSync.has(cp.masterSku.toLowerCase())) {
+          productsNeedingInventorySync.add(cp.id);
+        }
+      }
+    }
+
+    // Step 2: Bulk-create any missing ProductAttribute records and refresh attribute IDs
+    if (pendingProductAttrsToCreate.size > 0) {
+      const attrCreateData = [];
+      const attrProductIds = new Set();
+      for (const item of pendingProductAttrsToCreate.values()) {
+        if (item.productRef?.id) {
+          attrCreateData.push({
+            productId: item.productRef.id,
+            userId,
+            attributeName: item.attributeName,
+          });
+          attrProductIds.add(item.productRef.id);
+        }
+      }
+      if (attrCreateData.length > 0) {
+        await prisma.productAttribute.createMany({
+          data: attrCreateData,
+          skipDuplicates: true,
+        });
+        const refreshedAttrs = await prisma.productAttribute.findMany({
+          where: { productId: { in: Array.from(attrProductIds) } },
+        });
+        const attrsByProd = new Map();
+        for (const a of refreshedAttrs) {
+          if (!attrsByProd.has(a.productId)) attrsByProd.set(a.productId, []);
+          attrsByProd.get(a.productId).push(a);
+        }
+        for (const item of pendingProductAttrsToCreate.values()) {
+          if (item.productRef?.id && attrsByProd.has(item.productRef.id)) {
+            item.productRef.attributes = attrsByProd.get(item.productRef.id);
+          }
+        }
+      }
+    }
+
+    // Step 3: Bulk-create all new ProductVariant records & stage their attributes
+    if (pendingNewVariantsList.length > 0) {
+      const variantCreatePayloads = pendingNewVariantsList
+        .filter((v) => v.productRef?.id)
+        .map((v) => ({
+          productId: v.productRef.id,
+          userId,
+          variantSku: v.variantSku,
+          asin: v.asin,
+          myntraSku: v.myntraSku,
+          fsnCode: v.fsnCode,
+          rackAddress: v.rackAddress,
+          isActive: true,
+        }));
+      if (variantCreatePayloads.length > 0) {
+        await prisma.productVariant.createMany({
+          data: variantCreatePayloads,
+          skipDuplicates: true,
+        });
+        const createdVariants = await prisma.productVariant.findMany({
+          where: {
+            productId: { in: Array.from(new Set(variantCreatePayloads.map((v) => v.productId))) },
+            variantSku: { in: variantCreatePayloads.map((v) => v.variantSku) },
+          },
+          select: { id: true, productId: true, variantSku: true },
+        });
+        const createdVarMap = new Map();
+        for (const cv of createdVariants) {
+          createdVarMap.set(`${cv.productId}::${cv.variantSku.toLowerCase()}`, cv.id);
+        }
+        for (const nv of pendingNewVariantsList) {
+          const pId = nv.productRef?.id;
+          if (!pId) continue;
+          const cvId = createdVarMap.get(`${pId}::${nv.variantSku.toLowerCase()}`);
+          if (!cvId) continue;
+          for (const entry of nv.attrEntries) {
+            const matchedAttr = (nv.productRef.attributes || []).find((a) =>
+              entry.matchNames.includes(a.attributeName.toLowerCase().trim())
+            );
+            if (matchedAttr) {
+              pendingAttrCreatesList.push({
+                productVariantId: cvId,
+                productAttributeId: matchedAttr.id,
+                userId,
+                attributeValue: entry.val,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    // Flush variant updates in ONE single PostgreSQL bulk UPDATE
+    if (pendingVariantUpdatesList.length > 0) {
+      const ids = pendingVariantUpdatesList.map((u) => u.id);
+      const asins = pendingVariantUpdatesList.map((u) => u.asin);
+      const myntraSkus = pendingVariantUpdatesList.map((u) => u.myntraSku);
+      const fsnCodes = pendingVariantUpdatesList.map((u) => u.fsnCode);
+      const rackAddresses = pendingVariantUpdatesList.map((u) => u.rackAddress);
+      const isActives = pendingVariantUpdatesList.map((u) => u.isActive);
+
+      await prisma.$executeRaw`
+        UPDATE "ProductVariant" AS pv
+        SET
+          "asin" = COALESCE(v.asin, pv."asin"),
+          "myntraSku" = COALESCE(v.myntra_sku, pv."myntraSku"),
+          "fsnCode" = COALESCE(v.fsn_code, pv."fsnCode"),
+          "rackAddress" = COALESCE(v.rack_address, pv."rackAddress"),
+          "isActive" = COALESCE(v.is_active, pv."isActive"),
+          "updatedAt" = NOW()
+        FROM unnest(
+          ${ids}::text[],
+          ${asins}::text[],
+          ${myntraSkus}::text[],
+          ${fsnCodes}::text[],
+          ${rackAddresses}::text[],
+          ${isActives}::boolean[]
+        ) AS v(id, asin, myntra_sku, fsn_code, rack_address, is_active)
+        WHERE pv."id" = v.id
+      `;
+    }
+
+    // Flush attribute updates & creates in single bulk SQL calls
+    if (pendingAttrUpdatesList.length > 0) {
+      const attrIds = pendingAttrUpdatesList.map((a) => a.id);
+      const attrVals = pendingAttrUpdatesList.map((a) => a.attributeValue);
+      await prisma.$executeRaw`
+        UPDATE "ProductVariantAttribute" AS pva
+        SET "attributeValue" = v.val
+        FROM unnest(${attrIds}::text[], ${attrVals}::text[]) AS v(id, val)
+        WHERE pva."id" = v.id
+      `;
+    }
+    if (pendingAttrCreatesList.length > 0) {
+      await prisma.productVariantAttribute.createMany({
+        data: pendingAttrCreatesList,
+        skipDuplicates: true,
+      });
+    }
+
+    // Flush parent product updates in ONE bulk PostgreSQL UPDATE
+    await flushBulkProductUpdates(pendingProductUpdates);
+
+    // Flush ASIN imports in bulk (1 findMany + 1 bulk UPDATE + 1 createMany)
+    if (pendingAsinImports.size > 0) {
+      try {
+        const existingAsins = await prisma.asinImport.findMany({
+          where: { userId },
+          select: { id: true, asin: true, sku: true, rackAddress: true },
+        });
+        const existingAsinMap = new Map();
+        for (const row of existingAsins) {
+          if (row.asin) existingAsinMap.set(row.asin.trim().toLowerCase(), row);
+        }
+
+        const asinUpdateIds = [];
+        const asinUpdateSkus = [];
+        const asinUpdateRacks = [];
+        const asinCreateRows = [];
+
+        for (const [key, item] of pendingAsinImports.entries()) {
+          const ex = existingAsinMap.get(key);
+          if (ex) {
+            const nextSku = item.sku || ex.sku || "";
+            const nextRack = item.rackAddress !== null ? item.rackAddress : ex.rackAddress;
+            if (nextSku !== (ex.sku || "") || (nextRack ?? null) !== (ex.rackAddress ?? null)) {
+              asinUpdateIds.push(ex.id);
+              asinUpdateSkus.push(nextSku);
+              asinUpdateRacks.push(nextRack ?? null);
+            }
+          } else {
+            asinCreateRows.push({
+              userId,
+              asin: item.asin,
+              sku: item.sku || item.asin,
+              rackAddress: item.rackAddress || null,
+              generateBarcode: item.generateBarcode || "No",
+            });
+          }
+        }
+
+        if (asinUpdateIds.length > 0) {
+          await prisma.$executeRaw`
+            UPDATE "AsinImport" AS ai
+            SET
+              "sku" = v.sku,
+              "rackAddress" = v.rack_address,
+              "updatedAt" = NOW()
+            FROM unnest(${asinUpdateIds}::text[], ${asinUpdateSkus}::text[], ${asinUpdateRacks}::text[]) AS v(id, sku, rack_address)
+            WHERE ai."id" = v.id
+          `;
+        }
+        if (asinCreateRows.length > 0) {
+          await prisma.asinImport.createMany({
+            data: asinCreateRows,
+            skipDuplicates: true,
+          });
+        }
+      } catch (asinErr) {
+        console.error("Failed to bulk sync imported ASINs to AsinImport:", asinErr);
+      }
+    }
+
+    // Flush only genuinely new dropdown options
+    const afterDbFlushMs = Date.now();
+    await flushNewDropdownOptions(uniqueOptionValues);
+    const afterDropdownMs = Date.now();
+
+    if (productsNeedingInventorySync.size > 0) {
+      await syncManyProductsInventoryService(
+        Array.from(productsNeedingInventorySync),
+        userId
+      );
+    }
+    const afterInvSyncMs = Date.now();
+
+    const timings = {
+      parseMs: afterParseMs - serviceStartMs,
+      prefetchMs: afterPrefetchMs - afterParseMs,
+      loopMs: afterLoopMs - afterPrefetchMs,
+      dbBulkWriteMs: afterDbFlushMs - afterLoopMs,
+      dropdownMs: afterDropdownMs - afterDbFlushMs,
+      inventorySyncMs: afterInvSyncMs - afterDropdownMs,
+      totalMs: afterInvSyncMs - serviceStartMs,
+      rows: rows.length - dataStartRow,
+      updatedCount,
+      importedCount,
+      variantBulkCount: pendingVariantUpdatesList.length,
+      productUpdateCount: pendingProductUpdates.size,
+      asinSyncCount: pendingAsinImports.size,
+      invSyncCount: productsNeedingInventorySync.size,
+    };
+
+    console.log("[importProductsFromExcel]", timings);
 
     const allProducts = Array.from(affectedProducts.values());
 
@@ -1190,7 +1832,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     } else if (importedCount > 0) {
       message = `Successfully imported ${importedCount} new variant(s) across ${allProducts.length} product(s).`;
     } else if (updatedCount > 0) {
-      message = `Successfully updated ${updatedCount} variant(s) across ${allProducts.length} product(s).`;
+      message = `Successfully updated ${updatedCount} record(s) across ${allProducts.length} product(s).`;
     } else if (errors.length > 0) {
       message = `Failed to process rows: ${errors[0]?.error || "Invalid file data"}`;
     } else {
@@ -1204,12 +1846,30 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       products: allProducts,
       errors,
       message,
+      timings,
     };
   }
 
   // --------------------------------------------------------------------------
   // BRANCH B: Classic Product Sheet Format (Creates or updates products)
   // --------------------------------------------------------------------------
+  const branchBStartMs = Date.now();
+  const existingProductsBranchB = await prisma.product.findMany({ where: { userId } });
+  const branchBByMasterMap = new Map();
+  const branchBBySkuMap = new Map();
+  for (const p of existingProductsBranchB) {
+    if (p.masterSku) branchBByMasterMap.set(p.masterSku.toLowerCase().trim(), p);
+    if (p.sku) branchBBySkuMap.set(p.sku.toLowerCase().trim(), p);
+  }
+  const branchBPendingUpdates = new Map();
+  const branchBUniqueOptions = {
+    category: new Set(),
+    brand: new Set(),
+    unit: new Set(),
+    gender: new Set(),
+    rackAddress: new Set(),
+  };
+
   const updatedProducts = [];
   const dataStartRow = headerRowIndex + 1;
 
@@ -1232,15 +1892,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     const fsnCodeRaw = colIndexFsnCode !== -1 ? row[colIndexFsnCode] : "";
 
     try {
-      const existingProduct = await prisma.product.findFirst({
-        where: {
-          userId,
-          OR: [
-            { masterSku: { equals: masterSku, mode: "insensitive" } },
-            { sku: { equals: masterSku, mode: "insensitive" } },
-          ],
-        },
-      });
+      const existingProduct =
+        branchBByMasterMap.get(masterSku.toLowerCase()) ||
+        branchBBySkuMap.get(masterSku.toLowerCase()) ||
+        null;
 
       if (!existingProduct) {
         // Create new product in Branch B
@@ -1261,7 +1916,6 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           },
         });
 
-        // Default variant
         await prisma.productVariant.create({
           data: {
             productId: newProduct.id,
@@ -1274,29 +1928,48 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           },
         });
 
-        await autoPersistProductOptions(userId, newProduct);
+        if (newProduct.category) branchBUniqueOptions.category.add(newProduct.category);
+        if (newProduct.brand) branchBUniqueOptions.brand.add(newProduct.brand);
+        if (newProduct.unit) branchBUniqueOptions.unit.add(newProduct.unit);
+        if (newProduct.rackAddress) branchBUniqueOptions.rackAddress.add(newProduct.rackAddress);
         await syncProductInventoryService(newProduct.id, userId);
 
         updatedProducts.push(newProduct);
         importedCount++;
       } else {
         const updateData = {};
-        if (rackRaw) updateData.rackAddress = String(rackRaw).trim();
-        if (asinRaw) updateData.asin = String(asinRaw).trim();
-        if (myntraSkuRaw) updateData.myntraSku = String(myntraSkuRaw).trim();
-        if (fsnCodeRaw) updateData.fsnCode = String(fsnCodeRaw).trim();
-        if (categoryRaw) updateData.category = String(categoryRaw).trim();
-        if (brandRaw) updateData.brand = String(brandRaw).trim();
-        if (unitRaw) updateData.unit = String(unitRaw).trim();
+        if (productNameRaw && String(productNameRaw).trim() !== (existingProduct.productName || "")) {
+          updateData.productName = String(productNameRaw).trim();
+        }
+        if (rackRaw && String(rackRaw).trim() !== (existingProduct.rackAddress || "")) {
+          updateData.rackAddress = String(rackRaw).trim();
+          branchBUniqueOptions.rackAddress.add(updateData.rackAddress);
+        }
+        if (asinRaw && String(asinRaw).trim() !== (existingProduct.asin || "")) updateData.asin = String(asinRaw).trim();
+        if (myntraSkuRaw && String(myntraSkuRaw).trim() !== (existingProduct.myntraSku || "")) updateData.myntraSku = String(myntraSkuRaw).trim();
+        if (fsnCodeRaw && String(fsnCodeRaw).trim() !== (existingProduct.fsnCode || "")) updateData.fsnCode = String(fsnCodeRaw).trim();
+        if (categoryRaw && String(categoryRaw).trim() !== (existingProduct.category || "")) {
+          updateData.category = String(categoryRaw).trim();
+          branchBUniqueOptions.category.add(updateData.category);
+        }
+        if (brandRaw && String(brandRaw).trim() !== (existingProduct.brand || "")) {
+          updateData.brand = String(brandRaw).trim();
+          branchBUniqueOptions.brand.add(updateData.brand);
+        }
+        if (unitRaw && String(unitRaw).trim() !== (existingProduct.unit || "")) {
+          updateData.unit = String(unitRaw).trim();
+          branchBUniqueOptions.unit.add(updateData.unit);
+        }
 
         if (Object.keys(updateData).length > 0) {
-          const updated = await prisma.product.update({
-            where: { id: existingProduct.id },
+          branchBPendingUpdates.set(existingProduct.id, {
+            colors: existingProduct.colors || [],
+            sizes: [],
+            colorsChanged: false,
+            sizesChanged: false,
             data: updateData,
           });
-          await autoPersistProductOptions(userId, updated);
-          await syncProductInventoryService(updated.id, userId);
-          updatedProducts.push(updated);
+          updatedProducts.push(existingProduct);
           updatedCount++;
         }
       }
@@ -1304,6 +1977,12 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       errors.push({ row: rowNum + 1, error: err.message });
     }
   }
+
+  await flushBulkProductUpdates(branchBPendingUpdates);
+  await flushNewDropdownOptions(branchBUniqueOptions);
+  console.log(
+    `[importProductsFromExcel:BranchB] rows=${rows.length - dataStartRow}, updated=${updatedCount}, imported=${importedCount}, elapsed=${Date.now() - branchBStartMs}ms`
+  );
 
   let message = "";
   if (importedCount > 0 && updatedCount > 0) {

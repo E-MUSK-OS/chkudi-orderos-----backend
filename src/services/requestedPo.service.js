@@ -113,6 +113,20 @@ export const upsertRequestedPOService = async (userId, data) => {
 
   const cleanPoNumber = String(poNumber || "").trim();
 
+  if (storeId) {
+    const store = await prisma.webstore.findFirst({
+      where: { id: storeId, userId },
+      select: { id: true, storeName: true, isActive: true },
+    });
+    if (store && store.isActive === false) {
+      const error = new Error(
+        `"${store.storeName}" webstore is inactive. Please activate it to generate POs.`
+      );
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
   // Check if updating existing record
   let existing = null;
   if (id) {

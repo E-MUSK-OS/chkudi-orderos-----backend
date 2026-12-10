@@ -1,4 +1,5 @@
 import prisma from "../config/prisma.js";
+import { resolveCompanyMediaFileUrl } from "../utils/companyMediaNasPath.js";
 
 export const getNextWebstoreCodeRepo = async (userId) => {
   const latest = await prisma.webstore.findFirst({
@@ -21,10 +22,36 @@ export const findWebstoreByNameRepo = async (storeName, userId) => {
   });
 };
 
+const hydrateWebstoresWithDefaultLogos = async (stores) => {
+  const list = Array.isArray(stores) ? stores : stores ? [stores] : [];
+  if (list.length === 0) return stores;
+
+  const needDefault = list.some((s) => !s.marketplaceLogo || !s.marketplaceAvtar);
+  if (!needDefault) return stores;
+
+  const infoRows = await getMarketPlaceAllInfoListRepo();
+  const byName = new Map(
+    infoRows.map((info) => [info.marketplacename.toLowerCase(), info])
+  );
+
+  for (const store of list) {
+    const info = byName.get((store.marketplaceName || "").trim().toLowerCase());
+    if (!info) continue;
+    if (!store.marketplaceLogo && info.logoUrl) {
+      store.marketplaceLogo = info.logoUrl;
+    }
+    if (!store.marketplaceAvtar && info.avtarUrl) {
+      store.marketplaceAvtar = info.avtarUrl;
+    }
+  }
+  return stores;
+};
+
 export const findWebstoreByIdRepo = async (id, userId) => {
-  return await prisma.webstore.findFirst({
+  const store = await prisma.webstore.findFirst({
     where: { id, userId },
   });
+  return await hydrateWebstoresWithDefaultLogos(store);
 };
 
 export const findWebstoresRepo = async (userId, options = {}) => {
@@ -93,8 +120,10 @@ export const findWebstoresRepo = async (userId, options = {}) => {
     prisma.webstore.count({ where }),
   ]);
 
+  const hydrated = await hydrateWebstoresWithDefaultLogos(webstores);
+
   return {
-    webstores,
+    webstores: hydrated,
     total,
     page: Number(page),
     limit: Number(limit),
@@ -306,20 +335,47 @@ export const ensureMarketPlaceAllInfoSeededRepo = async () => {
   }
 };
 
+const hydrateMarketplaceUrls = async (rows) => {
+  const list = Array.isArray(rows) ? rows : rows ? [rows] : [];
+  if (list.length === 0) return rows;
+  if (list[0].logoUrl !== undefined && list[0].avtarUrl !== undefined) {
+    return rows;
+  }
+  const names = list.map((r) => r.marketplacename);
+  const urlRows = await prisma.$queryRawUnsafe(
+    `SELECT "marketplacename", "logoUrl", "avtarUrl" FROM "MarketPlaceAllInfo" WHERE "marketplacename" = ANY($1::text[])`,
+    names
+  );
+  const byName = new Map(urlRows.map((u) => [u.marketplacename, u]));
+  for (const item of list) {
+    const match = byName.get(item.marketplacename);
+    const rawLogoUrl = match?.logoUrl ?? (typeof item.logo === "string" && item.logo.startsWith("/mnt/qnap-vms/company-media/")
+      ? item.logo.replace("/mnt/qnap-vms/company-media/", "/uploads/company-media/")
+      : item.logo ?? null);
+    const rawAvtarUrl = match?.avtarUrl ?? (typeof item.avtar === "string" && item.avtar.startsWith("/mnt/qnap-vms/company-media/")
+      ? item.avtar.replace("/mnt/qnap-vms/company-media/", "/uploads/company-media/")
+      : item.avtar ?? null);
+    item.logoUrl = resolveCompanyMediaFileUrl(rawLogoUrl);
+    item.avtarUrl = resolveCompanyMediaFileUrl(rawAvtarUrl);
+  }
+  return rows;
+};
+
 export const getMarketPlaceAllInfoListRepo = async () => {
   await ensureMarketPlaceAllInfoSeededRepo();
-  return await prisma.marketPlaceAllInfo.findMany({
+  const rows = await prisma.marketPlaceAllInfo.findMany({
     where: {
       marketplacename: { in: MARKETPLACE_ALL_INFO_SEQUENCE },
     },
     orderBy: { displayOrder: "asc" },
   });
+  return await hydrateMarketplaceUrls(rows);
 };
 
 export const getMarketPlaceAllInfoByNameRepo = async (marketplacename) => {
   if (!marketplacename) return null;
   await ensureMarketPlaceAllInfoSeededRepo();
-  return await prisma.marketPlaceAllInfo.findFirst({
+  const row = await prisma.marketPlaceAllInfo.findFirst({
     where: {
       marketplacename: {
         equals: marketplacename.trim(),
@@ -327,6 +383,7 @@ export const getMarketPlaceAllInfoByNameRepo = async (marketplacename) => {
       },
     },
   });
+  return await hydrateMarketplaceUrls(row);
 };
 
 export const upsertMarketPlaceAllInfoRepo = async (data) => {
@@ -337,12 +394,13 @@ export const upsertMarketPlaceAllInfoRepo = async (data) => {
   const idx = MARKETPLACE_ALL_INFO_SEQUENCE.indexOf(name);
   const displayOrder = idx >= 0 ? idx : 999;
 
-  return await prisma.marketPlaceAllInfo.upsert({
+  const saved = await prisma.marketPlaceAllInfo.upsert({
     where: { marketplacename: name },
     create: {
       marketplacename: name,
       displayOrder,
       logo: data.logo || null,
+      avtar: data.avtar || null,
       billTo: data.billTo || null,
       address1: data.address1 || null,
       address2: data.address2 || null,
@@ -353,6 +411,7 @@ export const upsertMarketPlaceAllInfoRepo = async (data) => {
     },
     update: {
       ...(data.logo !== undefined ? { logo: data.logo || null } : {}),
+      ...(data.avtar !== undefined ? { avtar: data.avtar || null } : {}),
       ...(data.billTo !== undefined ? { billTo: data.billTo || null } : {}),
       ...(data.address1 !== undefined ? { address1: data.address1 || null } : {}),
       ...(data.address2 !== undefined ? { address2: data.address2 || null } : {}),
@@ -362,6 +421,20 @@ export const upsertMarketPlaceAllInfoRepo = async (data) => {
       ...(data.gst !== undefined ? { gst: data.gst || null } : {}),
     },
   });
+
+  if (data.logoUrl !== undefined || data.avtarUrl !== undefined) {
+    await prisma.$executeRawUnsafe(
+      `UPDATE "MarketPlaceAllInfo"
+       SET "logoUrl" = COALESCE($1, "logoUrl"),
+           "avtarUrl" = COALESCE($2, "avtarUrl")
+       WHERE "id" = $3`,
+      data.logoUrl ?? null,
+      data.avtarUrl ?? null,
+      saved.id
+    );
+  }
+
+  return await hydrateMarketplaceUrls(saved);
 };
 
 export const syncEmptyMarketPlaceAllInfoRepo = async (data) => {
@@ -382,7 +455,6 @@ export const syncEmptyMarketPlaceAllInfoRepo = async (data) => {
       data: {
         marketplacename: name,
         displayOrder,
-        logo: data.marketplaceLogo || null,
         billTo: data.billTo || null,
         address1: data.address1 || null,
         address2: data.address2 || null,
@@ -396,7 +468,6 @@ export const syncEmptyMarketPlaceAllInfoRepo = async (data) => {
   }
 
   const patch = {};
-  if (!existing.logo && data.marketplaceLogo) patch.logo = data.marketplaceLogo;
   if (!existing.billTo && data.billTo) patch.billTo = data.billTo;
   if (!existing.address1 && data.address1) patch.address1 = data.address1;
   if (!existing.address2 && data.address2) patch.address2 = data.address2;

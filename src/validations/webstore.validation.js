@@ -7,6 +7,7 @@ export const createWebstoreSchema = z.object({
     .trim()
     .min(1, "Marketplace name is required."),
   marketplaceLogo: z.string().trim().optional().nullable(),
+  marketplaceAvtar: z.string().trim().optional().nullable(),
   storeName: z
     .string()
     .trim()

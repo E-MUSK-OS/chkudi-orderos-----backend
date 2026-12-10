@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import * as XLSX from "xlsx";
 import {
   createInventory,
   getInventoryById,
@@ -107,7 +108,7 @@ export const syncProductInventoryService = async (
           }));
 
         if (!existing) {
-          await tx.productInventory.create({
+          const created = await tx.productInventory.create({
             data: {
               productVariantId: variant.id,
               warehouseId: warehouse.id,
@@ -119,6 +120,11 @@ export const syncProductInventoryService = async (
               reorderLevel: targetReorder,
             },
           });
+          await tx.$executeRawUnsafe(
+            `UPDATE "ProductInventory" SET "totalStock" = $1 WHERE "id" = $2`,
+            targetStock,
+            created.id,
+          );
         } else if (customAlloc) {
           await tx.productInventory.update({
             where: { id: existing.id },
@@ -127,11 +133,94 @@ export const syncProductInventoryService = async (
               availableStock: customAlloc.openingStock,
             },
           });
+          await tx.$executeRawUnsafe(
+            `UPDATE "ProductInventory" SET "totalStock" = $1 WHERE "id" = $2`,
+            customAlloc.openingStock,
+            existing.id,
+          );
         }
       }
     }
   } catch (err) {
     console.error(`syncProductInventoryService error for product ${productId}:`, err);
+  }
+};
+
+export const syncManyProductsInventoryService = async (productIds, userId) => {
+  if (!userId || !Array.isArray(productIds) || productIds.length === 0) return;
+
+  try {
+    let [warehouses, variants] = await Promise.all([
+      prisma.warehouse.findMany({ where: { userId } }),
+      prisma.productVariant.findMany({
+        where: { productId: { in: productIds } },
+        select: {
+          id: true,
+          productId: true,
+          product: { select: { openingStock: true, reorderLevelStock: true } },
+          inventories: { select: { warehouseId: true } },
+        },
+      }),
+    ]);
+
+    if (warehouses.length === 0) {
+      const defaultWh = await prisma.warehouse.create({
+        data: {
+          userId,
+          warehouseName: "Main Warehouse",
+          warehouseCode: "WH-MAIN",
+          isDefault: true,
+          isActive: true,
+        },
+      });
+      warehouses = [defaultWh];
+    }
+
+    if (variants.length === 0) return;
+
+    const toCreate = [];
+    const createdVariantIds = new Set();
+
+    for (const v of variants) {
+      const existingWhIds = new Set((v.inventories || []).map((inv) => inv.warehouseId));
+      const openingStock = Number(v.product?.openingStock) || 0;
+      const reorderLevel = Number(v.product?.reorderLevelStock) || 10;
+
+      for (const w of warehouses) {
+        if (!existingWhIds.has(w.id)) {
+          toCreate.push({
+            productVariantId: v.id,
+            warehouseId: w.id,
+            userId,
+            availableStock: openingStock,
+            reservedStock: 0,
+            incomingStock: 0,
+            damagedStock: 0,
+            reorderLevel,
+          });
+          createdVariantIds.add(v.id);
+        }
+      }
+    }
+
+    if (toCreate.length > 0) {
+      await prisma.productInventory.createMany({
+        data: toCreate,
+        skipDuplicates: true,
+      });
+
+      const vIds = Array.from(createdVariantIds);
+      await prisma.$executeRaw`
+        UPDATE "ProductInventory"
+        SET "totalStock" = "availableStock"
+        WHERE "userId" = ${userId}
+          AND "productVariantId" = ANY(${vIds}::text[])
+          AND "totalStock" = 0
+          AND "availableStock" > 0
+      `;
+    }
+  } catch (err) {
+    console.error("syncManyProductsInventoryService error:", err);
   }
 };
 
@@ -205,7 +294,13 @@ export const ensureAllUserProductsInventoryService = async (userId) => {
                 damagedStock: 0,
                 reorderLevel: reorderLevel,
               },
-            }).catch((err) => console.warn("Auto-create inventory warning:", err));
+            }).then((created) =>
+              prisma.$executeRawUnsafe(
+                `UPDATE "ProductInventory" SET "totalStock" = $1 WHERE "id" = $2`,
+                openingStock,
+                created.id,
+              )
+            ).catch((err) => console.warn("Auto-create inventory warning:", err));
           }
         }
       }
@@ -359,9 +454,23 @@ export const adjustInventoryService = async (id, userId, data) => {
     // ======================================================
 
     let availableStock = inventory.availableStock;
+    let totalStock = inventory.totalStock;
+    if (typeof totalStock !== "number") {
+      const totalRows = await tx.$queryRawUnsafe(
+        `SELECT "totalStock" FROM "ProductInventory" WHERE "id" = $1`,
+        id,
+      );
+      totalStock = Number(totalRows?.[0]?.totalStock ?? availableStock ?? 0);
+    }
 
     if (adjustmentType === "IN") {
       availableStock += quantity;
+      if (availableStock > totalStock) {
+        throw new AppError(
+          `Stock (${availableStock}) cannot exceed Current Stock (${totalStock}).`,
+          400,
+        );
+      }
     }
 
     if (adjustmentType === "OUT") {
@@ -1027,4 +1136,191 @@ export const importInventoryService = async (userId, file) => {
       timeout: 30000,
     },
   );
+};
+
+const REQUIRED_CURRENT_STOCK_COLUMNS = [
+  "MarketplaceName",
+  "GrandParentProductSKU",
+  "ProductSKU",
+  "MarketplaceASIN",
+  "MarketplaceReservedCurrentStock",
+  "BoxPOScanPendingUnits",
+];
+
+/**
+ * Parses an uploaded Excel (.xlsx/.xls) file, validates the required 6-column format,
+ * matches MarketplaceASIN against user's variant asin / myntraSku / fsnCode,
+ * and updates ProductInventory.totalStock with MarketplaceReservedCurrentStock.
+ */
+export const uploadCurrentStockFromExcelService = async (
+  userId,
+  warehouseId,
+  file,
+) => {
+  if (!userId) {
+    throw new AppError("User not found.", 401);
+  }
+  if (!file || !file.buffer) {
+    throw new AppError("Excel file is required.", 400);
+  }
+
+  const allowedExts = [".xlsx", ".xls", ".csv", ".xlsm", ".xlsb", ".ods"];
+  const lowerName = (file.originalname || "").toLowerCase();
+  if (!allowedExts.some((ext) => lowerName.endsWith(ext))) {
+    throw new AppError(
+      "Only Excel (.xlsx, .xls, .xlsm, .xlsb, .ods) and CSV (.csv) files are allowed.",
+      400,
+    );
+  }
+
+  const workbook = XLSX.read(file.buffer, { type: "buffer" });
+  const firstSheetName = workbook.SheetNames?.[0];
+  if (!firstSheetName) {
+    throw new AppError("Uploaded Excel file has no sheets.", 400);
+  }
+
+  const sheet = workbook.Sheets[firstSheetName];
+  const rawMatrix = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: "" });
+  if (!rawMatrix || rawMatrix.length === 0) {
+    throw new AppError("Uploaded Excel file is empty.", 400);
+  }
+
+  const headerRow = (rawMatrix[0] || []).map((h) => String(h ?? "").trim());
+  const missingCols = REQUIRED_CURRENT_STOCK_COLUMNS.filter(
+    (col) => !headerRow.includes(col),
+  );
+  if (missingCols.length > 0) {
+    throw new AppError(
+      `Invalid Excel format. Missing required column(s): ${missingCols.join(", ")}. Expected format: ${REQUIRED_CURRENT_STOCK_COLUMNS.join(", ")}`,
+      400,
+    );
+  }
+
+  const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  if (!rows.length) {
+    throw new AppError("Uploaded Excel file contains no data rows.", 400);
+  }
+
+  const products = await prisma.product.findMany({
+    where: { userId },
+    select: {
+      id: true,
+      asin: true,
+      myntraSku: true,
+      fsnCode: true,
+      variants: {
+        select: {
+          id: true,
+          asin: true,
+          myntraSku: true,
+          fsnCode: true,
+        },
+      },
+    },
+  });
+
+  const variantIdsByCode = new Map();
+  const addCode = (rawCode, variantIds) => {
+    const code = String(rawCode ?? "").trim().toUpperCase();
+    if (!code) return;
+    const list = variantIdsByCode.get(code) || [];
+    for (const vId of variantIds) {
+      if (!list.includes(vId)) list.push(vId);
+    }
+    variantIdsByCode.set(code, list);
+  };
+
+  for (const p of products) {
+    const variants = p.variants || [];
+    if (variants.length === 0) continue;
+
+    const pVariantIds = variants.map((v) => v.id);
+    addCode(p.asin, pVariantIds);
+    addCode(p.myntraSku, pVariantIds);
+    addCode(p.fsnCode, pVariantIds);
+
+    for (const v of variants) {
+      addCode(v.asin, [v.id]);
+      addCode(v.myntraSku, [v.id]);
+      addCode(v.fsnCode, [v.id]);
+    }
+  }
+
+  const updatesByVariantId = new Map();
+  const unmatchedAsins = [];
+  let skippedMultiAsinCount = 0;
+
+  for (const row of rows) {
+    const rawAsinCell = String(row.MarketplaceASIN ?? "").trim();
+    if (!rawAsinCell) continue;
+
+    // Skip rows where MarketplaceASIN has more than one ASIN
+    const asinTokens = rawAsinCell
+      .split(/[,;|/\r\n\t\s]+/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (asinTokens.length !== 1) {
+      skippedMultiAsinCount++;
+      continue;
+    }
+
+    const code = asinTokens[0].toUpperCase();
+
+    const rawStock = row.MarketplaceReservedCurrentStock;
+    const parsedStock = Number(rawStock);
+    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
+      continue;
+    }
+    const targetTotalStock = Math.floor(parsedStock);
+
+    const matchedIds = variantIdsByCode.get(code);
+    if (!matchedIds || matchedIds.length === 0) {
+      if (!unmatchedAsins.includes(code)) unmatchedAsins.push(code);
+      continue;
+    }
+
+    for (const vId of matchedIds) {
+      updatesByVariantId.set(vId, targetTotalStock);
+    }
+  }
+
+  let updatedCount = 0;
+  await prisma.$transaction(async (tx) => {
+    for (const [variantId, targetTotalStock] of updatesByVariantId.entries()) {
+      if (warehouseId) {
+        const count = await tx.$executeRawUnsafe(
+          `UPDATE "ProductInventory"
+           SET "totalStock" = $1,
+               "availableStock" = LEAST("availableStock", $1),
+               "updatedAt" = NOW()
+           WHERE "userId" = $2 AND "productVariantId" = $3 AND "warehouseId" = $4`,
+          targetTotalStock,
+          userId,
+          variantId,
+          warehouseId,
+        );
+        updatedCount += Number(count || 0);
+      } else {
+        const count = await tx.$executeRawUnsafe(
+          `UPDATE "ProductInventory"
+           SET "totalStock" = $1,
+               "availableStock" = LEAST("availableStock", $1),
+               "updatedAt" = NOW()
+           WHERE "userId" = $2 AND "productVariantId" = $3`,
+          targetTotalStock,
+          userId,
+          variantId,
+        );
+        updatedCount += Number(count || 0);
+      }
+    }
+  });
+
+  return {
+    totalRows: rows.length,
+    matchedVariantsCount: updatesByVariantId.size,
+    updatedCount,
+    skippedMultiAsinCount,
+    unmatchedAsins,
+  };
 };

@@ -6,6 +6,7 @@ import {
   deleteInventoryService,
   exportInventoryService,
   importInventoryService,
+  uploadCurrentStockFromExcelService,
 } from "../services/inventory.service.js";
 
 import {
@@ -184,6 +185,31 @@ export const importInventory = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Inventory imported successfully.",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const uploadCurrentStock = async (req, res, next) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Excel file is required.",
+      });
+    }
+
+    const result = await uploadCurrentStockFromExcelService(
+      req.user.id,
+      req.body?.warehouseId || req.query?.warehouseId || undefined,
+      req.file,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `Current Stock updated for ${result.updatedCount} inventory record(s).`,
       data: result,
     });
   } catch (error) {

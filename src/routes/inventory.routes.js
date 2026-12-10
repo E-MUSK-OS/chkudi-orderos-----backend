@@ -11,6 +11,7 @@ import {
   deleteInventory,
   exportInventory,
   importInventory,
+  uploadCurrentStock,
 } from "../controllers/inventory.controller.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
 
@@ -27,6 +28,8 @@ router.get("/", verifyJWT, requirePermission("products/inventory", "read"), getI
 router.get("/export", verifyJWT, requirePermission("products/inventory", "read"), exportInventory);
 
 router.post("/import", verifyJWT, requirePermission("products/inventory", "create"), excelUpload.single("file"), importInventory);
+
+router.post("/upload-current-stock", verifyJWT, requirePermission("products/inventory", "update"), excelUpload.single("file"), uploadCurrentStock);
 
 // Get Inventory By Id
 router.get("/:id", verifyJWT, requirePermission("products/inventory", "read"), getInventoryById);
