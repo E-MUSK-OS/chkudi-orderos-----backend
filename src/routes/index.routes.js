@@ -79,6 +79,7 @@ import cuttingLayerReturnRoutes from "./cuttingLayerReturn.routes.js";
 import cuttingReturnRoutes from "./cuttingReturn.routes.js";
 import cuttingStatusRoutes from "./cuttingStatus.routes.js";
 import preStitchingIssueRoutes from "./preStitchingIssue.routes.js";
+import preFinishingIssueRoutes from "./preFinishingIssue.routes.js";
 import preStitchingReturnRoutes from "./preStitchingReturn.routes.js";
 import preStitchingInvoiceRoutes from "./preStitchingInvoice.routes.js";
 import preStitchingStatusRoutes from "./preStitchingStatus.routes.js";
@@ -89,6 +90,8 @@ import subStitchingStatusRoutes from "./subStitchingStatus.routes.js";
 import stitchingReturnRoutes from "./stitchingReturn.routes.js";
 import stitchingInvoiceRoutes from "./stitchingInvoice.routes.js";
 import stitchingReturnDeskRoutes from "./stitchingReturnDesk.routes.js";
+import stitchingStatusRoutes from "./stitchingStatus.routes.js";
+import stitchingWorkerRemunerationRoutes from "./stitchingWorkerRemuneration.routes.js";
 
 const router = Router();
 
@@ -178,6 +181,7 @@ router.use("/cutting-layer-returns", cuttingLayerReturnRoutes);
 router.use("/cutting-returns", cuttingReturnRoutes);
 router.use("/cutting-status", cuttingStatusRoutes);
 router.use("/pre-stitching-issues", preStitchingIssueRoutes);
+router.use("/pre-finishing-issues", preFinishingIssueRoutes);
 router.use("/pre-stitching-returns", preStitchingReturnRoutes);
 router.use("/pre-stitching-invoices", preStitchingInvoiceRoutes);
 router.use("/pre-stitching-status", preStitchingStatusRoutes);
@@ -188,5 +192,7 @@ router.use("/sub-stitching-status", subStitchingStatusRoutes);
 router.use("/stitching-returns", stitchingReturnRoutes);
 router.use("/stitching-invoices", stitchingInvoiceRoutes);
 router.use("/stitching-return-desk", stitchingReturnDeskRoutes);
+router.use("/stitching-status", stitchingStatusRoutes);
+router.use("/stitching-worker-remuneration", stitchingWorkerRemunerationRoutes);
 
 export default router;
