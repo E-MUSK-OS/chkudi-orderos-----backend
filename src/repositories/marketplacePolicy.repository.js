@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
+import {
+  getMarketPlaceAllInfoListRepo,
+  getMarketPlaceAllInfoByNameRepo,
+} from "./webstore.repository.js";
 
 let tableEnsured = false;
 
@@ -9,8 +13,10 @@ async function ensureMarketplacePolicyTable() {
     CREATE TABLE IF NOT EXISTS "MarketplacePolicy" (
       "id" TEXT NOT NULL,
       "userId" TEXT NOT NULL,
+      "marketPlaceInfoId" TEXT,
       "code" TEXT NOT NULL DEFAULT '1',
       "marketplaceName" TEXT NOT NULL,
+      "category" TEXT,
       "zonalShippingCharge" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "localShippingCharge" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "nationalShippingCharge" DOUBLE PRECISION NOT NULL DEFAULT 0,
@@ -21,10 +27,10 @@ async function ensureMarketplacePolicyTable() {
       "taxOnFullfillment" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "otherCharge" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "taxOnOther" DOUBLE PRECISION NOT NULL DEFAULT 0,
-      "paymentDueDuration" INTEGER NOT NULL DEFAULT 7,
-      "returnPendingDues" INTEGER NOT NULL DEFAULT 60,
-      "paymentSchedule" INTEGER NOT NULL DEFAULT 15,
-      "claimReturnDeliveredDays" DOUBLE PRECISION NOT NULL DEFAULT 40,
+      "paymentDueDuration" INTEGER NOT NULL DEFAULT 0,
+      "returnPendingDues" INTEGER NOT NULL DEFAULT 0,
+      "paymentSchedule" INTEGER NOT NULL DEFAULT 0,
+      "claimReturnDeliveredDays" DOUBLE PRECISION NOT NULL DEFAULT 0,
       "claimRtoDispatchedDays" INTEGER NOT NULL DEFAULT 0,
       "claimBuyerReturnApproveDays" INTEGER NOT NULL DEFAULT 0,
       "commissionStructures" JSONB NOT NULL DEFAULT '[]'::jsonb,
@@ -34,33 +40,101 @@ async function ensureMarketplacePolicyTable() {
     )
   `);
   await prisma.$executeRawUnsafe(`
+    ALTER TABLE "MarketplacePolicy" ADD COLUMN IF NOT EXISTS "category" TEXT
+  `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "MarketplacePolicy" ADD COLUMN IF NOT EXISTS "marketPlaceInfoId" TEXT
+  `);
+  await prisma.$executeRawUnsafe(`
     CREATE INDEX IF NOT EXISTS "MarketplacePolicy_userId_idx" ON "MarketplacePolicy" ("userId")
   `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "MarketplacePolicy_marketPlaceInfoId_idx" ON "MarketplacePolicy" ("marketPlaceInfoId")
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE INDEX IF NOT EXISTS "MarketplacePolicy_marketplaceName_idx" ON "MarketplacePolicy" ("marketplaceName")
+  `);
+  await prisma.$executeRawUnsafe(`
+    UPDATE "MarketplacePolicy" AS mp
+    SET "marketPlaceInfoId" = mpi."id"
+    FROM "MarketPlaceAllInfo" AS mpi
+    WHERE mp."marketPlaceInfoId" IS NULL
+      AND LOWER(TRIM(mp."marketplaceName")) = LOWER(TRIM(mpi."marketplacename"))
+  `);
   tableEnsured = true;
+}
+
+function attachMarketplaceMedia(policy, infoById, infoByName) {
+  if (!policy) return policy;
+  const info =
+    (policy.marketPlaceInfoId && infoById.get(policy.marketPlaceInfoId)) ||
+    infoByName.get((policy.marketplaceName || "").trim().toLowerCase()) ||
+    null;
+  return {
+    ...policy,
+    marketPlaceInfoId: policy.marketPlaceInfoId || info?.id || null,
+    marketplaceLogo: info?.logoUrl || null,
+    marketplaceAvtar: info?.avtarUrl || null,
+  };
 }
 
 export const getMarketplacePoliciesRepo = async (userId) => {
   await ensureMarketplacePolicyTable();
 
-  const [policies, dbMarketplaces] = await Promise.all([
+  const [policies, allInfoList, dropdownCategories, productCategories] = await Promise.all([
     prisma.$queryRawUnsafe(
       `SELECT * FROM "MarketplacePolicy" WHERE "userId" = $1 ORDER BY "createdAt" ASC`,
       userId
     ),
-    prisma.marketplace.findMany({
-      where: { isActive: true },
-      select: { marketplaceName: true },
-      orderBy: { marketplaceName: "asc" },
+    getMarketPlaceAllInfoListRepo(),
+    prisma.dropdownOption.findMany({
+      where: {
+        userId,
+        field: { equals: "category", mode: "insensitive" },
+        isActive: true,
+      },
+      select: { value: true },
+      orderBy: { value: "asc" },
+    }),
+    prisma.product.findMany({
+      where: { userId },
+      select: { category: true },
+      distinct: ["category"],
     }),
   ]);
 
-  const marketplaces = dbMarketplaces
-    .map((m) => m.marketplaceName?.trim())
-    .filter(Boolean);
+  const marketplaceInfos = (allInfoList || []).map((m) => ({
+    id: m.id,
+    marketplacename: m.marketplacename,
+    logoUrl: m.logoUrl || null,
+    avtarUrl: m.avtarUrl || null,
+  }));
+
+  const infoById = new Map(marketplaceInfos.map((m) => [m.id, m]));
+  const infoByName = new Map(
+    marketplaceInfos.map((m) => [m.marketplacename.trim().toLowerCase(), m])
+  );
+
+  const hydratedPolicies = (Array.isArray(policies) ? policies : []).map((p) =>
+    attachMarketplaceMedia(p, infoById, infoByName)
+  );
+
+  const categorySet = new Set();
+  for (const d of dropdownCategories || []) {
+    if (d.value?.trim()) categorySet.add(d.value.trim());
+  }
+  for (const p of productCategories || []) {
+    if (p.category?.trim()) categorySet.add(p.category.trim());
+  }
+  for (const pol of hydratedPolicies) {
+    if (pol.category?.trim()) categorySet.add(pol.category.trim());
+  }
 
   return {
-    policies: Array.isArray(policies) ? policies : [],
-    marketplaces,
+    policies: hydratedPolicies,
+    marketplaces: marketplaceInfos.map((m) => m.marketplacename),
+    marketplaceInfos,
+    categories: Array.from(categorySet).sort((a, b) => a.localeCompare(b)),
   };
 };
 
@@ -85,6 +159,7 @@ function sanitizePolicyPayload(payload = {}) {
   return {
     code: String(payload.code || "").trim(),
     marketplaceName: String(payload.marketplaceName || "").trim(),
+    category: String(payload.category || "").trim() || null,
     zonalShippingCharge: num(payload.zonalShippingCharge, 0),
     localShippingCharge: num(payload.localShippingCharge, 0),
     nationalShippingCharge: num(payload.nationalShippingCharge, 0),
@@ -95,10 +170,10 @@ function sanitizePolicyPayload(payload = {}) {
     taxOnFullfillment: num(payload.taxOnFullfillment, 0),
     otherCharge: num(payload.otherCharge, 0),
     taxOnOther: num(payload.taxOnOther, 0),
-    paymentDueDuration: intNum(payload.paymentDueDuration, 7),
-    returnPendingDues: intNum(payload.returnPendingDues, 60),
-    paymentSchedule: intNum(payload.paymentSchedule, 15),
-    claimReturnDeliveredDays: num(payload.claimReturnDeliveredDays, 40),
+    paymentDueDuration: intNum(payload.paymentDueDuration, 0),
+    returnPendingDues: intNum(payload.returnPendingDues, 0),
+    paymentSchedule: intNum(payload.paymentSchedule, 0),
+    claimReturnDeliveredDays: num(payload.claimReturnDeliveredDays, 0),
     claimRtoDispatchedDays: intNum(payload.claimRtoDispatchedDays, 0),
     claimBuyerReturnApproveDays: intNum(payload.claimBuyerReturnApproveDays, 0),
     commissionStructures: JSON.stringify(comm),
@@ -114,6 +189,9 @@ export const createMarketplacePolicyRepo = async (userId, payload) => {
     throw err;
   }
 
+  const matchedInfo = await getMarketPlaceAllInfoByNameRepo(d.marketplaceName).catch(() => null);
+  const marketPlaceInfoId = matchedInfo?.id || null;
+
   let code = d.code;
   if (!code) {
     const countRows = await prisma.$queryRawUnsafe(
@@ -127,24 +205,26 @@ export const createMarketplacePolicyRepo = async (userId, payload) => {
   const id = crypto.randomUUID();
   await prisma.$executeRawUnsafe(
     `INSERT INTO "MarketplacePolicy" (
-      "id", "userId", "code", "marketplaceName",
+      "id", "userId", "marketPlaceInfoId", "code", "marketplaceName", "category",
       "zonalShippingCharge", "localShippingCharge", "nationalShippingCharge", "taxOnShipping",
       "pgCharge", "taxOnPg", "fullfillmentCharge", "taxOnFullfillment",
       "otherCharge", "taxOnOther", "paymentDueDuration", "returnPendingDues",
       "paymentSchedule", "claimReturnDeliveredDays", "claimRtoDispatchedDays",
       "claimBuyerReturnApproveDays", "commissionStructures", "createdAt", "updatedAt"
     ) VALUES (
-      $1, $2, $3, $4,
-      $5, $6, $7, $8,
-      $9, $10, $11, $12,
-      $13, $14, $15, $16,
-      $17, $18, $19,
-      $20, $21::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+      $1, $2, $3, $4, $5, $6,
+      $7, $8, $9, $10,
+      $11, $12, $13, $14,
+      $15, $16, $17, $18,
+      $19, $20, $21,
+      $22, $23::jsonb, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
     )`,
     id,
     userId,
+    marketPlaceInfoId,
     code,
     d.marketplaceName,
+    d.category,
     d.zonalShippingCharge,
     d.localShippingCharge,
     d.nationalShippingCharge,
@@ -168,7 +248,11 @@ export const createMarketplacePolicyRepo = async (userId, payload) => {
     `SELECT * FROM "MarketplacePolicy" WHERE "id" = $1`,
     id
   );
-  return created[0];
+  return {
+    ...created[0],
+    marketplaceLogo: matchedInfo?.logoUrl || null,
+    marketplaceAvtar: matchedInfo?.avtarUrl || null,
+  };
 };
 
 export const updateMarketplacePolicyRepo = async (userId, id, payload) => {
@@ -191,31 +275,38 @@ export const updateMarketplacePolicyRepo = async (userId, id, payload) => {
     throw err;
   }
 
+  const matchedInfo = await getMarketPlaceAllInfoByNameRepo(d.marketplaceName).catch(() => null);
+  const marketPlaceInfoId = matchedInfo?.id || null;
+
   await prisma.$executeRawUnsafe(
     `UPDATE "MarketplacePolicy" SET
-      "code" = $1,
-      "marketplaceName" = $2,
-      "zonalShippingCharge" = $3,
-      "localShippingCharge" = $4,
-      "nationalShippingCharge" = $5,
-      "taxOnShipping" = $6,
-      "pgCharge" = $7,
-      "taxOnPg" = $8,
-      "fullfillmentCharge" = $9,
-      "taxOnFullfillment" = $10,
-      "otherCharge" = $11,
-      "taxOnOther" = $12,
-      "paymentDueDuration" = $13,
-      "returnPendingDues" = $14,
-      "paymentSchedule" = $15,
-      "claimReturnDeliveredDays" = $16,
-      "claimRtoDispatchedDays" = $17,
-      "claimBuyerReturnApproveDays" = $18,
-      "commissionStructures" = $19::jsonb,
+      "marketPlaceInfoId" = $1,
+      "code" = $2,
+      "marketplaceName" = $3,
+      "category" = $4,
+      "zonalShippingCharge" = $5,
+      "localShippingCharge" = $6,
+      "nationalShippingCharge" = $7,
+      "taxOnShipping" = $8,
+      "pgCharge" = $9,
+      "taxOnPg" = $10,
+      "fullfillmentCharge" = $11,
+      "taxOnFullfillment" = $12,
+      "otherCharge" = $13,
+      "taxOnOther" = $14,
+      "paymentDueDuration" = $15,
+      "returnPendingDues" = $16,
+      "paymentSchedule" = $17,
+      "claimReturnDeliveredDays" = $18,
+      "claimRtoDispatchedDays" = $19,
+      "claimBuyerReturnApproveDays" = $20,
+      "commissionStructures" = $21::jsonb,
       "updatedAt" = CURRENT_TIMESTAMP
-    WHERE "id" = $20 AND "userId" = $21`,
+    WHERE "id" = $22 AND "userId" = $23`,
+    marketPlaceInfoId,
     d.code || existing[0].code,
     d.marketplaceName,
+    d.category,
     d.zonalShippingCharge,
     d.localShippingCharge,
     d.nationalShippingCharge,
@@ -241,7 +332,11 @@ export const updateMarketplacePolicyRepo = async (userId, id, payload) => {
     `SELECT * FROM "MarketplacePolicy" WHERE "id" = $1`,
     id
   );
-  return updated[0];
+  return {
+    ...updated[0],
+    marketplaceLogo: matchedInfo?.logoUrl || null,
+    marketplaceAvtar: matchedInfo?.avtarUrl || null,
+  };
 };
 
 export const deleteMarketplacePolicyRepo = async (userId, id) => {

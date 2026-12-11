@@ -1,5 +1,9 @@
 import prisma from "../config/prisma.js";
-import { resolveCompanyMediaFileUrl } from "../utils/companyMediaNasPath.js";
+import {
+  getMarketplaceMediaSubfolder,
+  resolveCompanyMediaFileUrl,
+  toCompanyMediaNasPath,
+} from "../utils/companyMediaNasPath.js";
 
 export const getNextWebstoreCodeRepo = async (userId) => {
   const latest = await prisma.webstore.findFirst({
@@ -36,21 +40,43 @@ const hydrateWebstoresWithDefaultLogos = async (stores) => {
 
   for (const store of list) {
     const info = byName.get((store.marketplaceName || "").trim().toLowerCase());
-    if (!info) continue;
-    if (!store.marketplaceLogo && info.logoUrl) {
+    if (!store.marketplaceLogo && info?.logoUrl) {
       store.marketplaceLogo = info.logoUrl;
+    } else if (store.marketplaceLogo) {
+      store.marketplaceLogo = resolveCompanyMediaFileUrl(store.marketplaceLogo);
     }
-    if (!store.marketplaceAvtar && info.avtarUrl) {
+    if (!store.marketplaceAvtar && info?.avtarUrl) {
       store.marketplaceAvtar = info.avtarUrl;
+    } else if (store.marketplaceAvtar) {
+      store.marketplaceAvtar = resolveCompanyMediaFileUrl(store.marketplaceAvtar);
     }
   }
   return stores;
 };
 
 export const findWebstoreByIdRepo = async (id, userId) => {
-  const store = await prisma.webstore.findFirst({
-    where: { id, userId },
-  });
+  let store;
+  try {
+    store = await prisma.webstore.findFirst({
+      where: { id, userId },
+      include: {
+        parentWebstore: {
+          select: {
+            id: true,
+            storeName: true,
+            marketplaceName: true,
+            parentOrChild: true,
+          },
+        },
+      },
+    });
+  } catch (err) {
+    if (err?.code === "P2022" || String(err?.message || "").includes("parentWebstoreId")) {
+      store = await prisma.webstore.findFirst({ where: { id, userId } });
+    } else {
+      throw err;
+    }
+  }
   return await hydrateWebstoresWithDefaultLogos(store);
 };
 
@@ -111,12 +137,34 @@ export const findWebstoresRepo = async (userId, options = {}) => {
   const orderDirection = sortOrder?.toLowerCase() === "asc" ? "asc" : "desc";
 
   const [webstores, total] = await Promise.all([
-    prisma.webstore.findMany({
-      where,
-      orderBy: { [orderField]: orderDirection },
-      skip,
-      take,
-    }),
+    prisma.webstore
+      .findMany({
+        where,
+        orderBy: { [orderField]: orderDirection },
+        skip,
+        take,
+        include: {
+          parentWebstore: {
+            select: {
+              id: true,
+              storeName: true,
+              marketplaceName: true,
+              parentOrChild: true,
+            },
+          },
+        },
+      })
+      .catch((err) => {
+        if (err?.code === "P2022" || String(err?.message || "").includes("parentWebstoreId")) {
+          return prisma.webstore.findMany({
+            where,
+            orderBy: { [orderField]: orderDirection },
+            skip,
+            take,
+          });
+        }
+        throw err;
+      }),
     prisma.webstore.count({ where }),
   ]);
 
@@ -193,6 +241,33 @@ export const deleteWebstoreRepo = async (id, userId) => {
   return await prisma.webstore.delete({
     where: { id, userId },
   });
+};
+
+export const findParentWebstoresRepo = async (userId, marketplaceName) => {
+  return await prisma.webstore.findMany({
+    where: {
+      userId,
+      parentOrChild: "Parent",
+      ...(marketplaceName ? { marketplaceName } : {}),
+    },
+    select: {
+      id: true,
+      storeName: true,
+      marketplaceName: true,
+      code: true,
+    },
+    orderBy: { storeName: "asc" },
+  });
+};
+
+export const checkChildWebstoresExistRepo = async (parentId, userId) => {
+  const count = await prisma.webstore.count({
+    where: {
+      userId,
+      parentWebstoreId: parentId,
+    },
+  });
+  return count > 0;
 };
 
 export const MARKETPLACE_ALL_INFO_SEQUENCE = [
@@ -296,30 +371,53 @@ export const MARKETPLACE_ALL_INFO_SEQUENCE = [
   "Zipker",
 ];
 
-export const ensureMarketPlaceAllInfoSeededRepo = async () => {
+let marketplaceSeededPromise = null;
+
+const runEnsureMarketPlaceAllInfoSeeded = async () => {
   const existing = await prisma.marketPlaceAllInfo.findMany({
-    select: { marketplacename: true, displayOrder: true },
+    select: {
+      marketplacename: true,
+      displayOrder: true,
+      logo: true,
+      avtar: true,
+    },
   });
   const existingMap = new Map(
-    existing.map((item) => [item.marketplacename, item.displayOrder])
+    existing.map((item) => [item.marketplacename, item])
   );
 
   const missing = [];
-  const orderUpdates = [];
+  const updateNames = [];
+  const updateOrders = [];
+  const updateLogos = [];
+  const updateAvtars = [];
 
   MARKETPLACE_ALL_INFO_SEQUENCE.forEach((name, idx) => {
-    if (!existingMap.has(name)) {
+    const defaultLogoNas = `/mnt/qnap-vms/company-media/${getMarketplaceMediaSubfolder(name, "logo")}`;
+    const defaultAvtarNas = `/mnt/qnap-vms/company-media/${getMarketplaceMediaSubfolder(name, "avtar")}`;
+    const ex = existingMap.get(name);
+
+    if (!ex) {
       missing.push({
         marketplacename: name,
         displayOrder: idx,
+        logo: defaultLogoNas,
+        avtar: defaultAvtarNas,
       });
-    } else if (existingMap.get(name) !== idx) {
-      orderUpdates.push(
-        prisma.marketPlaceAllInfo.update({
-          where: { marketplacename: name },
-          data: { displayOrder: idx },
-        })
-      );
+    } else {
+      const resolvedLogoNas = toCompanyMediaNasPath(ex.logo || defaultLogoNas) || defaultLogoNas;
+      const resolvedAvtarNas = toCompanyMediaNasPath(ex.avtar || defaultAvtarNas) || defaultAvtarNas;
+
+      const needsOrder = ex.displayOrder !== idx;
+      const needsLogo = !ex.logo || ex.logo.startsWith("/uploads/");
+      const needsAvtar = !ex.avtar || ex.avtar.startsWith("/uploads/");
+
+      if (needsOrder || needsLogo || needsAvtar) {
+        updateNames.push(name);
+        updateOrders.push(idx);
+        updateLogos.push(needsLogo ? resolvedLogoNas : ex.logo);
+        updateAvtars.push(needsAvtar ? resolvedAvtarNas : ex.avtar);
+      }
     }
   });
 
@@ -330,33 +428,68 @@ export const ensureMarketPlaceAllInfoSeededRepo = async () => {
     });
   }
 
-  if (orderUpdates.length > 0) {
-    await prisma.$transaction(orderUpdates);
+  if (updateNames.length > 0) {
+    await prisma.$executeRaw`
+      UPDATE "MarketPlaceAllInfo" AS m
+      SET
+        "displayOrder" = v.display_order,
+        "logo" = v.logo,
+        "avtar" = v.avtar,
+        "updatedAt" = NOW()
+      FROM unnest(
+        ${updateNames}::text[],
+        ${updateOrders}::integer[],
+        ${updateLogos}::text[],
+        ${updateAvtars}::text[]
+      ) AS v(name, display_order, logo, avtar)
+      WHERE m."marketplacename" = v.name
+    `;
   }
+
+  // Safely backfill logoUrl/avtarUrl columns if present in DB without failing if unmigrated
+  try {
+    await prisma.$executeRaw`
+      UPDATE "MarketPlaceAllInfo"
+      SET
+        "logoUrl" = CASE
+          WHEN "logoUrl" IS NULL OR "logoUrl" LIKE '/uploads/%' THEN "logo"
+          ELSE "logoUrl"
+        END,
+        "avtarUrl" = CASE
+          WHEN "avtarUrl" IS NULL OR "avtarUrl" LIKE '/uploads/%' THEN "avtar"
+          ELSE "avtarUrl"
+        END
+      WHERE "logoUrl" IS NULL
+         OR "logoUrl" LIKE '/uploads/%'
+         OR "avtarUrl" IS NULL
+         OR "avtarUrl" LIKE '/uploads/%'
+    `;
+  } catch {
+    // Ignore if logoUrl/avtarUrl columns are not yet present in DB
+  }
+};
+
+export const ensureMarketPlaceAllInfoSeededRepo = async () => {
+  if (!marketplaceSeededPromise) {
+    marketplaceSeededPromise = runEnsureMarketPlaceAllInfoSeeded().catch((err) => {
+      marketplaceSeededPromise = null;
+      throw err;
+    });
+  }
+  return await marketplaceSeededPromise;
 };
 
 const hydrateMarketplaceUrls = async (rows) => {
   const list = Array.isArray(rows) ? rows : rows ? [rows] : [];
   if (list.length === 0) return rows;
-  if (list[0].logoUrl !== undefined && list[0].avtarUrl !== undefined) {
-    return rows;
-  }
-  const names = list.map((r) => r.marketplacename);
-  const urlRows = await prisma.$queryRawUnsafe(
-    `SELECT "marketplacename", "logoUrl", "avtarUrl" FROM "MarketPlaceAllInfo" WHERE "marketplacename" = ANY($1::text[])`,
-    names
-  );
-  const byName = new Map(urlRows.map((u) => [u.marketplacename, u]));
+
   for (const item of list) {
-    const match = byName.get(item.marketplacename);
-    const rawLogoUrl = match?.logoUrl ?? (typeof item.logo === "string" && item.logo.startsWith("/mnt/qnap-vms/company-media/")
-      ? item.logo.replace("/mnt/qnap-vms/company-media/", "/uploads/company-media/")
-      : item.logo ?? null);
-    const rawAvtarUrl = match?.avtarUrl ?? (typeof item.avtar === "string" && item.avtar.startsWith("/mnt/qnap-vms/company-media/")
-      ? item.avtar.replace("/mnt/qnap-vms/company-media/", "/uploads/company-media/")
-      : item.avtar ?? null);
-    item.logoUrl = resolveCompanyMediaFileUrl(rawLogoUrl);
-    item.avtarUrl = resolveCompanyMediaFileUrl(rawAvtarUrl);
+    const defaultLogoNas = `/mnt/qnap-vms/company-media/${getMarketplaceMediaSubfolder(item.marketplacename, "logo")}`;
+    const defaultAvtarNas = `/mnt/qnap-vms/company-media/${getMarketplaceMediaSubfolder(item.marketplacename, "avtar")}`;
+    const rawLogo = item.logoUrl || item.logo || defaultLogoNas;
+    const rawAvtar = item.avtarUrl || item.avtar || defaultAvtarNas;
+    item.logoUrl = resolveCompanyMediaFileUrl(rawLogo);
+    item.avtarUrl = resolveCompanyMediaFileUrl(rawAvtar);
   }
   return rows;
 };

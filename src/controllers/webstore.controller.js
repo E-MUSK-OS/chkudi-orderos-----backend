@@ -10,6 +10,7 @@ import {
   getMarketPlaceAllInfoListService,
   getMarketPlaceAllInfoByNameService,
   upsertMarketPlaceAllInfoService,
+  getParentWebstoresService,
 } from "../services/webstore.service.js";
 import {
   createWebstoreSchema,
@@ -174,3 +175,15 @@ export const upsertMarketPlaceAllInfo = async (req, res, next) => {
   }
 };
 
+export const getParentWebstores = async (req, res, next) => {
+  try {
+    const { marketplaceName } = req.query;
+    const data = await getParentWebstoresService(req.user.id, marketplaceName);
+    return res.status(200).json({
+      success: true,
+      data,
+    });
+  } catch (err) {
+    next(err);
+  }
+};

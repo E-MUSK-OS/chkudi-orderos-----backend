@@ -84,6 +84,7 @@ model User {
   wallet                    Wallet?
   warehouses                Warehouse[]
   webstores                 Webstore[]
+  marketplacePolicies       MarketplacePolicy[]
   amazonAnalytics           AmazonAnalytics[]
   amazonAnalyticsHistory    AmazonAnalyticsHistory[]
   amazonAnalyticsSetting    AmazonAnalyticsSetting?
@@ -2071,20 +2072,21 @@ model SalesOrderItem {
 }
 
 model Webstore {
-  id                           String    @id @default(cuid())
+  id                           String      @id @default(cuid())
   userId                       String
-  code                         Int       @default(0)
+  code                         Int         @default(0)
   marketplaceName              String
   marketplaceLogo              String?
   marketplaceAvtar             String?
   storeName                    String
-  parentOrChild                String    @default("Parent")
+  parentOrChild                String      @default("Parent")
+  parentWebstoreId             String?
   registeredEmail              String?
   contactUsEmail               String?
   registeredPhone              String?
   contactUsPhone               String?
-  registrationDate             DateTime  @default(now())
-  skuCount                     Int       @default(0)
+  registrationDate             DateTime    @default(now())
+  skuCount                     Int         @default(0)
   billTo                       String?
   address1                     String?
   address2                     String?
@@ -2095,19 +2097,19 @@ model Webstore {
   bankAccount                  String?
   bankIfscCode                 String?
   lastPaymentDate              DateTime?
-  isActive                     Boolean   @default(true)
-  returnActive                 Boolean   @default(true)
-  isOnTpBased                  Boolean   @default(false)
-  isOnResellerBased            Boolean   @default(false)
-  validateStoreBeforeUploading Boolean   @default(false)
-  isManifestBasedSalesInvoice  Boolean   @default(false)
+  isActive                     Boolean     @default(true)
+  returnActive                 Boolean     @default(true)
+  isOnTpBased                  Boolean     @default(false)
+  isOnResellerBased            Boolean     @default(false)
+  validateStoreBeforeUploading Boolean     @default(false)
+  isManifestBasedSalesInvoice  Boolean     @default(false)
   warehouseCode                String?
   sellerId                     String?
   secretKey                    String?
   marketplaceId                String?
   authToken                    String?
   awsAccessKey                 String?
-  endPoints                    String?   @default("https://mws.amazonservices.in")
+  endPoints                    String?     @default("https://mws.amazonservices.in")
   spapiOauthCode               String?
   sellingPartnerId             String?
   mwsAuthToken                 String?
@@ -2118,14 +2120,17 @@ model Webstore {
   spClientSecret               String?
   spAwsAccessKey               String?
   spAwsSecretKey               String?
-  createdAt                    DateTime  @default(now())
-  updatedAt                    DateTime  @updatedAt
-  user                         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt                    DateTime    @default(now())
+  updatedAt                    DateTime    @updatedAt
+  user                         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  parentWebstore               Webstore?   @relation("WebstoreParentChild", fields: [parentWebstoreId], references: [id], onDelete: SetNull)
+  childWebstores               Webstore[]  @relation("WebstoreParentChild")
 
   @@unique([userId, storeName])
   @@index([userId])
   @@index([marketplaceName])
   @@index([isActive])
+  @@index([parentWebstoreId])
 }
 
 model MarketPlaceAllInfo {
@@ -2146,7 +2151,44 @@ model MarketPlaceAllInfo {
   createdAt       DateTime @default(now())
   updatedAt       DateTime @updatedAt
 
+  marketplacePolicies MarketplacePolicy[]
+
   @@index([displayOrder])
+}
+
+model MarketplacePolicy {
+  id                          String   @id @default(cuid())
+  userId                      String
+  marketPlaceInfoId           String?
+  code                        String   @default("1")
+  marketplaceName             String
+  category                    String?
+  zonalShippingCharge         Float    @default(0)
+  localShippingCharge         Float    @default(0)
+  nationalShippingCharge      Float    @default(0)
+  taxOnShipping               Float    @default(0)
+  pgCharge                    Float    @default(0)
+  taxOnPg                     Float    @default(0)
+  fullfillmentCharge          Float    @default(0)
+  taxOnFullfillment           Float    @default(0)
+  otherCharge                 Float    @default(0)
+  taxOnOther                  Float    @default(0)
+  paymentDueDuration          Int      @default(0)
+  returnPendingDues           Int      @default(0)
+  paymentSchedule             Int      @default(0)
+  claimReturnDeliveredDays    Float    @default(0)
+  claimRtoDispatchedDays      Int      @default(0)
+  claimBuyerReturnApproveDays Int      @default(0)
+  commissionStructures        Json     @default("[]")
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  user            User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  marketPlaceInfo MarketPlaceAllInfo? @relation(fields: [marketPlaceInfoId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([marketPlaceInfoId])
+  @@index([marketplaceName])
 }
 
 model SalesInvoice {

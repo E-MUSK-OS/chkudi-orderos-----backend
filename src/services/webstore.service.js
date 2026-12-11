@@ -11,6 +11,8 @@ import {
   getMarketPlaceAllInfoByNameRepo,
   upsertMarketPlaceAllInfoRepo,
   syncEmptyMarketPlaceAllInfoRepo,
+  findParentWebstoresRepo,
+  checkChildWebstoresExistRepo,
 } from "../repositories/webstore.repository.js";
 
 import {
@@ -25,13 +27,14 @@ const resolveMarketplaceLogoToNasUrl = async (logo, marketplacename, type = "log
   const trimmed = logo.trim();
   if (!trimmed) return null;
   if (trimmed.startsWith("data:")) {
-    return await saveBase64Media(
+    const saved = await saveBase64Media(
       trimmed,
       getMarketplaceMediaSubfolder(marketplacename, type),
       type === "avtar" ? "avtar" : "logo"
     );
+    return toCompanyMediaNasPath(saved);
   }
-  return normalizeCompanyMediaUrl(trimmed);
+  return toCompanyMediaNasPath(trimmed);
 };
 
 export const getMarketPlaceAllInfoListService = async () => {
@@ -90,6 +93,44 @@ export const createWebstoreService = async (userId, data) => {
     throw error;
   }
 
+  // Validate parent-child relationship
+  if (data.parentOrChild === "Child") {
+    // Child must have a parent webstore ID
+    if (!data.parentWebstoreId || !data.parentWebstoreId.trim()) {
+      const error = new Error("Child webstore must be associated with a Parent webstore. Please select a parent.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Verify parent exists and is actually a Parent
+    const parentStore = await findWebstoreByIdRepo(data.parentWebstoreId, userId);
+    if (!parentStore) {
+      const error = new Error("Selected parent webstore does not exist.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (parentStore.parentOrChild !== "Parent") {
+      const error = new Error("A Child webstore cannot be selected as a parent. Please select a Parent webstore.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Verify same marketplace
+    if (parentStore.marketplaceName !== data.marketplaceName) {
+      const error = new Error(`Child webstore must belong to the same marketplace as its parent (${parentStore.marketplaceName}).`);
+      error.statusCode = 400;
+      throw error;
+    }
+  } else if (data.parentOrChild === "Parent") {
+    // Parent cannot have a parent
+    if (data.parentWebstoreId) {
+      const error = new Error("A Parent webstore cannot be associated with another Parent.");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
   const payload = { ...data };
   if (payload.marketplaceLogo !== undefined) {
     payload.marketplaceLogo = await resolveMarketplaceLogoToNasUrl(
@@ -126,6 +167,55 @@ export const updateWebstoreService = async (id, userId, data) => {
     }
   }
 
+  // Validate parent-child relationship changes
+  const newParentOrChild = data.parentOrChild !== undefined ? data.parentOrChild : current.parentOrChild;
+  const newParentWebstoreId = data.parentWebstoreId !== undefined ? data.parentWebstoreId : current.parentWebstoreId;
+  const newMarketplaceName = data.marketplaceName || current.marketplaceName;
+
+  if (newParentOrChild === "Child") {
+    // Child must have a parent
+    if (!newParentWebstoreId || !newParentWebstoreId.trim()) {
+      const error = new Error("Child webstore must be associated with a Parent webstore. Please select a parent.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Verify parent exists and is actually a Parent
+    const parentStore = await findWebstoreByIdRepo(newParentWebstoreId, userId);
+    if (!parentStore) {
+      const error = new Error("Selected parent webstore does not exist.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    if (parentStore.parentOrChild !== "Parent") {
+      const error = new Error("A Child webstore cannot be selected as a parent. Please select a Parent webstore.");
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Verify same marketplace
+    if (parentStore.marketplaceName !== newMarketplaceName) {
+      const error = new Error(`Child webstore must belong to the same marketplace as its parent (${parentStore.marketplaceName}).`);
+      error.statusCode = 400;
+      throw error;
+    }
+
+    // Prevent selecting itself or creating circular references
+    if (newParentWebstoreId === id) {
+      const error = new Error("A webstore cannot be its own parent.");
+      error.statusCode = 400;
+      throw error;
+    }
+  } else if (newParentOrChild === "Parent") {
+    // Parent cannot have a parent
+    if (newParentWebstoreId) {
+      const error = new Error("A Parent webstore cannot be associated with another Parent.");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
   const payload = { ...data };
   if (payload.marketplaceLogo !== undefined) {
     payload.marketplaceLogo = await resolveMarketplaceLogoToNasUrl(
@@ -156,6 +246,17 @@ export const deleteWebstoreService = async (id, userId) => {
   if (!current) {
     throw new Error("Webstore not found.");
   }
+
+  // Prevent deletion if this is a Parent with active Child webstores
+  if (current.parentOrChild === "Parent") {
+    const hasChildren = await checkChildWebstoresExistRepo(id, userId);
+    if (hasChildren) {
+      const error = new Error("Cannot delete a Parent webstore that has associated Child webstores. Please delete or reassign child webstores first.");
+      error.statusCode = 400;
+      throw error;
+    }
+  }
+
   return await deleteWebstoreRepo(id, userId);
 };
 
@@ -206,5 +307,9 @@ export const testSpapiConnectionService = async ({
       err.message;
     throw new Error(`Amazon SP-API verification failed: ${amazonError}`);
   }
+};
+
+export const getParentWebstoresService = async (userId, marketplaceName) => {
+  return await findParentWebstoresRepo(userId, marketplaceName);
 };
 

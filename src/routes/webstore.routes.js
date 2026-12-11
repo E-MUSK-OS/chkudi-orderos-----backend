@@ -12,12 +12,14 @@ import {
   getMarketPlaceAllInfoList,
   getMarketPlaceAllInfoByName,
   upsertMarketPlaceAllInfo,
+  getParentWebstores,
 } from "../controllers/webstore.controller.js";
 
 const router = Router();
 
 router.get("/", verifyJWT, getWebstores);
 router.get("/next-code", verifyJWT, getNextWebstoreCode);
+router.get("/parent-webstores", verifyJWT, getParentWebstores);
 router.get("/marketplace-info", verifyJWT, getMarketPlaceAllInfoList);
 router.get("/marketplace-info/:name", verifyJWT, getMarketPlaceAllInfoByName);
 router.put("/marketplace-info", verifyJWT, upsertMarketPlaceAllInfo);

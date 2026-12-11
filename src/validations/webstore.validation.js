@@ -13,6 +13,7 @@ export const createWebstoreSchema = z.object({
     .trim()
     .min(2, "Web Store name must be at least 2 characters."),
   parentOrChild: z.enum(["Parent", "Child"]).optional().default("Parent"),
+  parentWebstoreId: z.string().trim().optional().or(z.literal("")).nullable(),
   registeredEmail: z.string().trim().email("Invalid registered email.").optional().or(z.literal("")).nullable(),
   contactUsEmail: z.string().trim().email("Invalid contact us email.").optional().or(z.literal("")).nullable(),
   registeredPhone: z.string().trim().max(30).optional().or(z.literal("")).nullable(),
