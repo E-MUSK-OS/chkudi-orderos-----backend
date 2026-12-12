@@ -59,19 +59,41 @@ app.use(cookieParser());
 app.use(express.json({ limit: "500mb" }));
 app.use(express.urlencoded({ extended: true, limit: "500mb" }));
 
+import fs from "fs";
 import path from "path";
 import { getAmazonBatchRootDir } from "./utils/amazonBatchNasPath.js";
 import { getFlipkartBatchRootDir } from "./utils/flipkartBatchNasPath.js";
 import { getCompanyMediaRootDir } from "./utils/companyMediaNasPath.js";
 import { getUserProfileImageRootDir } from "./utils/userProfileNasPath.js";
 
+const serveDynamicCompanyMedia = (req, res, next) => {
+  const roots = [
+    getCompanyMediaRootDir(),
+    path.resolve(process.cwd(), "public", "uploads", "company-media"),
+  ];
+  const relPath = decodeURIComponent(req.path || "").replace(/^\/+/, "");
+  if (!relPath || relPath.includes("..")) return next();
+
+  for (const root of new Set(roots)) {
+    const candidate = path.resolve(root, relPath);
+    if (candidate.startsWith(path.resolve(root)) && fs.existsSync(candidate)) {
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          return res.sendFile(candidate);
+        }
+      } catch {
+        // try next root
+      }
+    }
+  }
+  return next();
+};
 
 // Serve Amazon batches directly from configured NAS storage
 app.use("/uploads/amazon-batches", express.static(getAmazonBatchRootDir()));
 app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
-app.use("/uploads/flipkart-batches", express.static(getFlipkartBatchRootDir()));
-app.use("/uploads/company-media", express.static(getCompanyMediaRootDir()));
-app.use("/mnt/qnap-vms/company-media", express.static(getCompanyMediaRootDir()));
+app.use("/uploads/company-media", serveDynamicCompanyMedia);
+app.use("/mnt/qnap-vms/company-media", serveDynamicCompanyMedia);
 
 // Serve User profile images directly from configured NAS storage
 app.use("/uploads/user-profile-image", express.static(getUserProfileImageRootDir()));

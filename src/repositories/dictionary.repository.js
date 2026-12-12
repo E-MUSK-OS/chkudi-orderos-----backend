@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
+import { ensureMarketPlaceAllInfoSeededRepo } from "./webstore.repository.js";
 
 export const DICTIONARY_TYPES = [
   "PINCODE_STATE",
@@ -109,7 +110,7 @@ async function ensureDictionaryTable() {
 export const getDictionaryDataRepo = async (userId) => {
   await ensureDictionaryTable();
 
-  const [entries, dbMarketplaces] = await Promise.all([
+  const [entries, marketplaceInfos] = await Promise.all([
     prisma.$queryRawUnsafe(
       `SELECT "id", "userId", "type", "key1", "value1", "value2", "numericValue", "createdAt", "updatedAt"
        FROM "DictionaryEntry"
@@ -117,17 +118,18 @@ export const getDictionaryDataRepo = async (userId) => {
        ORDER BY "createdAt" DESC`,
       userId
     ),
-    prisma.marketplace.findMany({
-      where: { isActive: true },
-      select: { marketplaceName: true },
-      orderBy: { marketplaceName: "asc" },
-    }),
+    ensureMarketPlaceAllInfoSeededRepo().then(() =>
+      prisma.marketPlaceAllInfo.findMany({
+        select: { marketplacename: true },
+        orderBy: [{ displayOrder: "asc" }, { marketplacename: "asc" }],
+      })
+    ),
   ]);
 
   const marketplaceSet = new Set();
-  for (const m of dbMarketplaces) {
-    if (m.marketplaceName && m.marketplaceName.trim()) {
-      marketplaceSet.add(m.marketplaceName.trim());
+  for (const marketplaceInfo of marketplaceInfos) {
+    if (marketplaceInfo.marketplacename && marketplaceInfo.marketplacename.trim()) {
+      marketplaceSet.add(marketplaceInfo.marketplacename.trim());
     }
   }
 
@@ -153,6 +155,11 @@ export const createDictionaryEntryRepo = async (userId, payload) => {
   const cleanValue1 = String(value1 || "").trim();
   if (!cleanKey1 || !cleanValue1) {
     const err = new Error("Please fill in all required fields.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (type === "PINCODE_STATE" && !/^\d{6}$/.test(cleanKey1)) {
+    const err = new Error("Pincode must contain exactly 6 digits.");
     err.statusCode = 400;
     throw err;
   }

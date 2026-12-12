@@ -1,5 +1,6 @@
 import {
   getSellerDiscountsService,
+  getSellerDiscountSubSkusService,
   createSellerDiscountService,
   updateSellerDiscountService,
   deleteSellerDiscountService,
@@ -8,6 +9,18 @@ import {
 export const getSellerDiscounts = async (req, res, next) => {
   try {
     const data = await getSellerDiscountsService(req.user.id);
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getSellerDiscountSubSkus = async (req, res, next) => {
+  try {
+    const data = await getSellerDiscountSubSkusService(
+      req.user.id,
+      req.query.marketplaceName
+    );
     return res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);

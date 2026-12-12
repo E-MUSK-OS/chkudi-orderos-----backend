@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
+import { ensureMarketPlaceAllInfoSeededRepo } from "./webstore.repository.js";
 
 let tableEnsured = false;
 
@@ -61,64 +62,65 @@ function sanitizeDiscountPayload(payload = {}) {
 export const getSellerDiscountsRepo = async (userId) => {
   await ensureSellerDiscountTable();
 
-  const [records, dbMarketplaces, skuRows] = await Promise.all([
+  const [records, marketplaceInfos, registeredWebstores] = await Promise.all([
     prisma.$queryRawUnsafe(
       `SELECT * FROM "SellerDiscount" WHERE "userId" = $1 ORDER BY "createdAt" DESC`,
       userId
     ),
-    prisma.marketplace.findMany({
-      where: { isActive: true },
-      select: { marketplaceName: true },
-      orderBy: { marketplaceName: "asc" },
-    }),
-    prisma.$queryRawUnsafe(
-      `
-      SELECT DISTINCT sku FROM (
-        SELECT NULLIF(TRIM("sku"), '') AS sku FROM "Product" WHERE "userId" = $1
-        UNION
-        SELECT NULLIF(TRIM("masterSku"), '') AS sku FROM "Product" WHERE "userId" = $1
-        UNION
-        SELECT NULLIF(TRIM(pv."variantSku"), '') AS sku
-        FROM "ProductVariant" pv
-        INNER JOIN "Product" p ON p."id" = pv."productId"
-        WHERE p."userId" = $1
-        UNION
-        SELECT NULLIF(TRIM("shortSku"), '') AS sku FROM "SkuMapping" WHERE "userId" = $1
-        UNION
-        SELECT NULLIF(TRIM("ordercookSku"), '') AS sku FROM "SkuMapping" WHERE "userId" = $1
-        UNION
-        SELECT NULLIF(TRIM("fullSku"), '') AS sku FROM "SkuMapping" WHERE "userId" = $1
-        UNION
-        SELECT NULLIF(TRIM(oi."sellerSku"), '') AS sku
-        FROM "OrderItem" oi
-        INNER JOIN "Order" o ON o."id" = oi."orderId"
-        WHERE o."userId" = $1
-        UNION
-        SELECT NULLIF(TRIM(oi."sku"), '') AS sku
-        FROM "OrderItem" oi
-        INNER JOIN "Order" o ON o."id" = oi."orderId"
-        WHERE o."userId" = $1
-      ) t
-      WHERE sku IS NOT NULL
-      ORDER BY sku ASC
-      `,
-      userId
+    ensureMarketPlaceAllInfoSeededRepo().then(() =>
+      prisma.marketPlaceAllInfo.findMany({
+        select: { marketplacename: true },
+        orderBy: [{ displayOrder: "asc" }, { marketplacename: "asc" }],
+      })
     ),
+    prisma.webstore.findMany({
+      where: { userId },
+      select: { marketplaceName: true },
+      distinct: ["marketplaceName"],
+    }),
   ]);
 
-  const marketplaces = dbMarketplaces
-    .map((m) => m.marketplaceName?.trim())
-    .filter(Boolean);
-
-  const subSkus = Array.isArray(skuRows)
-    ? skuRows.map((r) => r.sku).filter(Boolean)
-    : [];
+  const registeredMarketplaceNames = new Set(
+    registeredWebstores
+      .map((store) => store.marketplaceName?.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const marketplaces = marketplaceInfos
+    .map((m) => m.marketplacename?.trim())
+    .filter((name) => name && registeredMarketplaceNames.has(name.toLowerCase()));
 
   return {
     records: Array.isArray(records) ? records : [],
     marketplaces,
-    subSkus,
+    subSkus: [],
   };
+};
+
+export const getSellerDiscountSubSkusRepo = async (userId, marketplaceName) => {
+  await ensureSellerDiscountTable();
+  const name = String(marketplaceName || "").trim();
+  if (!name) return [];
+  const marketplaceInfo = await prisma.marketPlaceAllInfo.findFirst({
+    where: { marketplacename: { equals: name, mode: "insensitive" } },
+    select: { marketplacename: true },
+  });
+  if (!marketplaceInfo) return [];
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT DISTINCT sku FROM (
+      SELECT NULLIF(TRIM(p."sku"), '') AS sku
+      FROM "Product" p WHERE p."userId" = $1 AND LOWER(TRIM(COALESCE(p."marketplace", ''))) = LOWER(TRIM($2))
+      UNION
+      SELECT NULLIF(TRIM(p."masterSku"), '') AS sku
+      FROM "Product" p WHERE p."userId" = $1 AND LOWER(TRIM(COALESCE(p."marketplace", ''))) = LOWER(TRIM($2))
+      UNION
+      SELECT NULLIF(TRIM(pv."variantSku"), '') AS sku
+      FROM "ProductVariant" pv INNER JOIN "Product" p ON p."id" = pv."productId"
+      WHERE p."userId" = $1 AND LOWER(TRIM(COALESCE(p."marketplace", ''))) = LOWER(TRIM($2))
+    ) t WHERE sku IS NOT NULL ORDER BY sku ASC`,
+    userId,
+    marketplaceInfo.marketplacename
+  );
+  return Array.isArray(rows) ? rows.map((r) => r.sku).filter(Boolean) : [];
 };
 
 export const createSellerDiscountRepo = async (userId, payload) => {
@@ -132,6 +134,36 @@ export const createSellerDiscountRepo = async (userId, payload) => {
   }
   if (!d.marketplaceSubSku) {
     const err = new Error("Marketplace Sub SKU is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const marketplaceInfo = await prisma.marketPlaceAllInfo.findFirst({
+    where: { marketplacename: { equals: d.marketplaceName, mode: "insensitive" } },
+    select: { marketplacename: true },
+  });
+  if (!marketplaceInfo) {
+    const err = new Error("Please select a marketplace from the available list.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const registeredWebstore = await prisma.webstore.findFirst({
+    where: {
+      userId,
+      marketplaceName: { equals: marketplaceInfo.marketplacename, mode: "insensitive" },
+    },
+    select: { id: true },
+  });
+  if (!registeredWebstore) {
+    const err = new Error("Please register a webstore for this marketplace first.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const associatedSkus = await getSellerDiscountSubSkusRepo(
+    userId,
+    marketplaceInfo.marketplacename
+  );
+  if (!associatedSkus.some((sku) => sku.toLowerCase() === d.marketplaceSubSku.toLowerCase())) {
+    const err = new Error("Please select a Sub SKU associated with this marketplace.");
     err.statusCode = 400;
     throw err;
   }

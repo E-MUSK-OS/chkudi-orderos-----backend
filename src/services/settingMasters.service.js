@@ -1,4 +1,8 @@
 import prisma from "../config/prisma.js";
+import {
+  DEFAULT_PRODUCT_CATEGORIES,
+  RETIRED_DEFAULT_PRODUCT_CATEGORIES,
+} from "../constants/productCategories.js";
 import { getIO } from "../socket/socket.js";
 import { getWorkspaceDropdownManagementMode } from "./clientConfiguration.service.js";
 import {
@@ -201,12 +205,7 @@ export const BUILTIN_OTHER_DROPDOWNS = {
   },
   category: {
     label: "Product Category",
-    defaults: [
-      "Clothing & Apparel", "Footwear & Shoes", "Electronics & Gadgets",
-      "Bags, Wallets & Luggage", "Jewellery & Watches", "Beauty & Personal Care",
-      "Home & Kitchen", "Sports & Fitness", "Baby & Kids Care", "Toys & Games",
-      "Health & Wellness", "Books & Stationery", "Automotive", "Pet Supplies", "Office Products"
-    ],
+    defaults: DEFAULT_PRODUCT_CATEGORIES,
   },
   subcategory: {
     label: "Product Sub Category",
@@ -855,6 +854,7 @@ export const getFieldOptionsService = async (userId, field) => {
     if (EXCLUDED_FIELDS.has(normalizeFieldKey(dbOpt.field))) return;
     const valKey = String(dbOpt.value || "").trim().toLowerCase();
     if (!valKey || seenValues.has(valKey)) return;
+    if (normField === "category" && RETIRED_DEFAULT_PRODUCT_CATEGORIES.has(valKey)) return;
     seenValues.add(valKey);
     merged.push({
       id: dbOpt.id,
@@ -1706,6 +1706,7 @@ export const getAllMasterDropdownOptionsService = async (userId) => {
 
     const valLower = String(opt.value || "").trim().toLowerCase();
     if (!valLower) return;
+    if (norm === "category" && RETIRED_DEFAULT_PRODUCT_CATEGORIES.has(valLower)) return;
 
     if (!seenPerField.has(norm)) seenPerField.set(norm, new Set());
     if (seenPerField.get(norm).has(valLower)) return;

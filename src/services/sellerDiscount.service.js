@@ -1,5 +1,6 @@
 import {
   getSellerDiscountsRepo,
+  getSellerDiscountSubSkusRepo,
   createSellerDiscountRepo,
   updateSellerDiscountRepo,
   deleteSellerDiscountRepo,
@@ -7,6 +8,9 @@ import {
 
 export const getSellerDiscountsService = (userId) =>
   getSellerDiscountsRepo(userId);
+
+export const getSellerDiscountSubSkusService = (userId, marketplaceName) =>
+  getSellerDiscountSubSkusRepo(userId, marketplaceName);
 
 export const createSellerDiscountService = (userId, payload) =>
   createSellerDiscountRepo(userId, payload);

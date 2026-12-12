@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
+import { RETIRED_DEFAULT_PRODUCT_CATEGORIES } from "../constants/productCategories.js";
 import {
   getMarketPlaceAllInfoListRepo,
   getMarketPlaceAllInfoByNameRepo,
@@ -121,7 +122,10 @@ export const getMarketplacePoliciesRepo = async (userId) => {
 
   const categorySet = new Set();
   for (const d of dropdownCategories || []) {
-    if (d.value?.trim()) categorySet.add(d.value.trim());
+    const value = d.value?.trim();
+    if (value && !RETIRED_DEFAULT_PRODUCT_CATEGORIES.has(value.toLowerCase())) {
+      categorySet.add(value);
+    }
   }
   for (const p of productCategories || []) {
     if (p.category?.trim()) categorySet.add(p.category.trim());
