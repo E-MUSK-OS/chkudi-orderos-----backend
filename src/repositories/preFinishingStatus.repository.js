@@ -2,6 +2,7 @@ import crypto from "crypto";
 import prisma from "../config/prisma.js";
 import { ensurePreFinishingIssueTable } from "./preFinishingIssue.repository.js";
 import { ensurePreFinishingReturnTable } from "./preFinishingReturn.repository.js";
+import { ensureFinishingBundleIssueTable } from "./finishingBundleIssue.repository.js";
 
 let tableEnsured = false;
 
@@ -71,10 +72,14 @@ function bundleQuantity(bundles, lotNo, keys, fallbackLotNo) {
 }
 
 export async function syncAndGetPreFinishingStatusRepo(userId) {
-  await Promise.all([ensurePreFinishingIssueTable(), ensurePreFinishingReturnTable()]);
+  await Promise.all([
+    ensurePreFinishingIssueTable(),
+    ensurePreFinishingReturnTable(),
+    ensureFinishingBundleIssueTable(),
+  ]);
   await ensurePreFinishingLotStatusTable();
 
-  const [targets, issues, returns] = await Promise.all([
+  const [targets, issues, returns, finishingIssues] = await Promise.all([
     safeQuery(`SELECT "lotNo", "productSku", "imageUrl", "partyName", "startDate", "createdAt"
       FROM "ProductionTarget" WHERE "userId" = $1`, userId),
     safeQuery(`SELECT "id", "pfiNo", "issueDate", "worksiteType", "processName", "lotNo", "productSku",
@@ -83,6 +88,9 @@ export async function syncAndGetPreFinishingStatusRepo(userId) {
     safeQuery(`SELECT "id", "pfrNo", "returnDate", "worksiteType", "processName", "lotNo", "productSku",
       "partyId", "partyName", "lots", "bundles", "returnQty", "shortQty", "status", "createdAt"
       FROM "PreFinishingReturn" WHERE "userId" = $1 ORDER BY "createdAt" ASC`, userId),
+    safeQuery(`SELECT "id", "fpiNo", "issueDate", "worksiteType", "processName", "lotNo", "productSku",
+      "partyId", "partyName", "lots", "bundles", "qty", "status", "createdAt"
+      FROM "FinishingBundleIssue" WHERE "userId" = $1 ORDER BY "createdAt" ASC`, userId),
   ]);
 
   const targetByLot = new Map();
@@ -166,6 +174,19 @@ export async function syncAndGetPreFinishingStatusRepo(userId) {
     }
   }
 
+  for (const issue of finishingIssues) {
+    const lots = lotEntries(issue);
+    if (!lots.length) continue;
+    const bundles = Array.isArray(issue.bundles) ? issue.bundles : [];
+    for (const lot of lots) {
+      const row = ensureLot(lot.lotNo);
+      const issuedQtyForLot = bundleQuantity(bundles, lot.lotNo, ["qty"], issue.lotNo);
+      row.issuedInFinishing = (row.issuedInFinishing || 0) + (
+        issuedQtyForLot > 0 ? issuedQtyForLot : Number(issue.qty || 0) / lots.length
+      );
+    }
+  }
+
   const activeLots = [...map.values()];
   const activeLotNos = activeLots.map((row) => row.lotNo);
   if (activeLotNos.length) {
@@ -182,8 +203,7 @@ export async function syncAndGetPreFinishingStatusRepo(userId) {
     const returnedQty = Number(row.returnedQty.toFixed(2));
     const shortQty = Number(row.shortQty.toFixed(2));
     const pendingQty = Math.max(0, Number((issueQty - returnedQty - shortQty).toFixed(2)));
-    // There is no Finishing issue source table in this application yet.
-    const issuedInFinishing = 0;
+    const issuedInFinishing = Number((row.issuedInFinishing || 0).toFixed(2));
     const readyForFinishing = Math.max(0, Number((returnedQty - issuedInFinishing).toFixed(2)));
     const status = issueQty > 0 && pendingQty <= 0 ? "Completed" : returnedQty > 0 || shortQty > 0 ? "Partially Completed" : "Open";
     await prisma.$executeRawUnsafe(

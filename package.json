@@ -12,6 +12,7 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:studio": "prisma studio",
+    "seed:finishing-pcs-demo": "node scripts/seed-finishing-pcs-issue-demo.js",
     "postinstall": "node node_modules/prisma/build/index.js generate"
   },
   "keywords": [],
