@@ -9,6 +9,12 @@ import {
   updatePackingScanStatusByIdController,
 } from "../controllers/amazonOrder.controller.js";
 import {
+  getMissingOrdersController,
+  saveMissingOrdersController,
+  deleteMissingOrderController,
+  clearMissingOrdersController,
+} from "../controllers/amazonMissingOrder.controller.js";
+import {
   saveBatchController,
   getBatchHistoryController,
   getBatchByIdController,
@@ -58,6 +64,14 @@ router.get("/dashboard-analytics", getDashboardAnalyticsController);
 
 // List orders with search, filter, pagination
 router.get("/", getAmazonOrdersController);
+
+// ==========================================
+// Missing Orders Routes (Amazon_MissingOrders)
+// ==========================================
+router.get("/missing-orders", getMissingOrdersController);
+router.post("/missing-orders", saveMissingOrdersController);
+router.delete("/missing-orders/:id", deleteMissingOrderController);
+router.delete("/missing-orders", clearMissingOrdersController);
 
 // Update packing scan status by AWB / Tracking ID
 router.patch("/scan/:awb", updatePackingScanStatusByAwbController);

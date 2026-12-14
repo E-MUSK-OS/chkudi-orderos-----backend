@@ -92,6 +92,7 @@ model User {
   flipkartDailyOrderSummaries FlipkartDailyOrderSummary[]
   orderProcessTotalOrders   OrderProcessTotalOrders[]
   amazonOrders              AmazonOrder[]
+  amazonMissingOrders       AmazonMissingOrder[]
   amazonProcessBatches      AmazonProcessBatch[]
   amazonSyncLogs            AmazonSyncLog[]
   amazonWebhookEvents       AmazonWebhookEvent[]
@@ -1066,6 +1067,29 @@ model AmazonOrder {
   @@index([createdAt])
   @@index([expiresAt])
   @@map("amazon_orders")
+}
+
+model AmazonMissingOrder {
+  id                String   @id @default(cuid())
+  invoice           String
+  orderId           String
+  awb               String
+  asin              String
+  sellerSku         String
+  customer          String
+  packingScanStatus String   @default("PENDING")
+  userId            String
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  expiresAt         DateTime
+  batchId           String?
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([orderId])
+  @@index([awb])
+  @@index([createdAt])
+  @@map("Amazon_MissingOrders")
 }
 
 model AmazonProcessBatch {

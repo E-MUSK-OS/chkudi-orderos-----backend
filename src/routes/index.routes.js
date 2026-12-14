@@ -98,6 +98,7 @@ import stitchingInvoiceRoutes from "./stitchingInvoice.routes.js";
 import stitchingReturnDeskRoutes from "./stitchingReturnDesk.routes.js";
 import stitchingStatusRoutes from "./stitchingStatus.routes.js";
 import stitchingWorkerRemunerationRoutes from "./stitchingWorkerRemuneration.routes.js";
+import marketingSaasRoutes from "./marketingSaas.routes.js";
 
 const router = Router();
 
@@ -206,5 +207,6 @@ router.use("/stitching-invoices", stitchingInvoiceRoutes);
 router.use("/stitching-return-desk", stitchingReturnDeskRoutes);
 router.use("/stitching-status", stitchingStatusRoutes);
 router.use("/stitching-worker-remuneration", stitchingWorkerRemunerationRoutes);
+router.use("/marketing-saas", marketingSaasRoutes);
 
 export default router;
