@@ -43,10 +43,14 @@ async function ensureTable() {
   await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "processRate" DOUBLE PRECISION NOT NULL DEFAULT 0`);
   await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "issueBy" TEXT NOT NULL DEFAULT ''`);
   await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "expectedRequiredDate" TIMESTAMP(3)`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "partyChallanNo" TEXT NOT NULL DEFAULT ''`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "additionalExpense" DOUBLE PRECISION NOT NULL DEFAULT 0`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "additionalExpenses" JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await prisma.$executeRawUnsafe(`ALTER TABLE "FinishingReturn" ADD COLUMN IF NOT EXISTS "repairingBy" TEXT NOT NULL DEFAULT ''`);
   tableReady = true;
 }
 
-const COLUMNS = `"id", "userId", "fprNo", "returnDate", "issueId", "issueNo", "worksiteType", "processName", "processRate", "sourceType", "lotNo", "productSku", "partyId", "partyName", "returnQty", "shortQty", "stockInQty", "pcsDetails", "remarks", "preparedBy", "checkedBy", "issueBy", "expectedRequiredDate", "status", "createdAt", "updatedAt"`;
+const COLUMNS = `"id", "userId", "fprNo", "returnDate", "issueId", "issueNo", "worksiteType", "processName", "processRate", "sourceType", "lotNo", "productSku", "partyId", "partyName", "partyChallanNo", "returnQty", "shortQty", "stockInQty", "additionalExpense", "additionalExpenses", "pcsDetails", "remarks", "preparedBy", "checkedBy", "issueBy", "repairingBy", "expectedRequiredDate", "status", "createdAt", "updatedAt"`;
 const parseDate = (value) => {
   if (!value) return null;
   const date = new Date(value);
@@ -132,17 +136,26 @@ export async function getFinishingReturnsRepo(userId) {
 
 async function buildRecord(userId, payload, currentId = null) {
   const issueId = cleanText(payload.issueId) || null;
-  const pcsDetails = Array.isArray(payload.pcsDetails) ? payload.pcsDetails.map((detail) => ({
-    sourceDetailId: cleanText(detail.sourceDetailId),
-    size: cleanText(detail.size) || "-",
-    issuedQty: safeNumber(detail.issuedQty),
-    pastQty: safeNumber(detail.pastQty),
-    pastShortQty: safeNumber(detail.pastShortQty),
-    returnQty: safeNumber(detail.returnQty),
-    shortQty: safeNumber(detail.shortQty),
-    remarks: cleanText(detail.remarks),
-    shortDetail: cleanText(detail.shortDetail),
-  })) : [];
+  const pcsDetails = Array.isArray(payload.pcsDetails) ? payload.pcsDetails.map((detail) => {
+    const returnQtyVal = safeNumber(detail.returnQty);
+    const stockIn = detail.stockIn === undefined ? true : Boolean(detail.stockIn);
+    const stockInQtyVal = stockIn
+      ? (detail.stockInQty === undefined || detail.stockInQty === null ? returnQtyVal : safeNumber(detail.stockInQty))
+      : 0;
+    return {
+      sourceDetailId: cleanText(detail.sourceDetailId),
+      size: cleanText(detail.size) || "-",
+      issuedQty: safeNumber(detail.issuedQty),
+      pastQty: safeNumber(detail.pastQty),
+      pastShortQty: safeNumber(detail.pastShortQty),
+      returnQty: returnQtyVal,
+      shortQty: safeNumber(detail.shortQty),
+      stockIn,
+      stockInQty: stockInQtyVal,
+      remarks: cleanText(detail.remarks),
+      shortDetail: cleanText(detail.shortDetail),
+    };
+  }) : [];
 
   if (!pcsDetails.length) {
     const error = new Error("Add at least one piece detail before saving.");
@@ -151,6 +164,7 @@ async function buildRecord(userId, payload, currentId = null) {
   }
   const returnQty = pcsDetails.reduce((total, detail) => total + detail.returnQty, 0);
   const shortQty = pcsDetails.reduce((total, detail) => total + detail.shortQty, 0);
+  const stockInQty = pcsDetails.reduce((total, detail) => total + (detail.stockIn ? detail.stockInQty : 0), 0);
   if (pcsDetails.some((detail) => detail.returnQty + detail.shortQty > detail.issuedQty + 0.00001) && issueId) {
     const error = new Error("Return and short quantities cannot exceed the issued quantity.");
     error.statusCode = 400;
@@ -196,12 +210,28 @@ async function buildRecord(userId, payload, currentId = null) {
     }
   }
 
+  const additionalExpenses = Array.isArray(payload.additionalExpenses)
+    ? payload.additionalExpenses.map((entry) => ({
+        id: cleanText(entry.id) || crypto.randomUUID(),
+        particular: cleanText(entry.particular),
+        serviceProviderId: cleanText(entry.serviceProviderId) || null,
+        serviceProviderName: cleanText(entry.serviceProviderName),
+        lrNo: cleanText(entry.lrNo),
+        amount: safeNumber(entry.amount),
+      }))
+    : [];
+  const additionalExpense = additionalExpenses.length
+    ? additionalExpenses.reduce((sum, entry) => sum + entry.amount, 0)
+    : safeNumber(payload.additionalExpense);
+
   return {
     issue,
     pcsDetails,
     returnQty,
     shortQty,
-    stockInQty: returnQty,
+    stockInQty,
+    additionalExpense,
+    additionalExpenses,
     issueId,
     issueNo: issue?.fpiNo || cleanText(payload.issueNo),
     worksiteType: cleanText(payload.worksiteType || issue?.worksiteType) || "In House",
@@ -212,11 +242,13 @@ async function buildRecord(userId, payload, currentId = null) {
     productSku: cleanText(payload.productSku || issue?.productSku),
     partyId: cleanText(payload.partyId || issue?.partyId) || null,
     partyName: cleanText(payload.partyName || issue?.partyName),
+    partyChallanNo: cleanText(payload.partyChallanNo),
     returnDate: parseDate(payload.returnDate) || new Date(),
     remarks: cleanText(payload.remarks),
     preparedBy: cleanText(payload.preparedBy),
     checkedBy: cleanText(payload.checkedBy),
     issueBy: cleanText(payload.issueBy),
+    repairingBy: cleanText(payload.repairingBy),
     expectedRequiredDate: parseDate(payload.expectedRequiredDate),
     status: cleanText(payload.status) || "Open",
   };
@@ -227,9 +259,34 @@ export async function createFinishingReturnRepo(userId, payload = {}) {
   const data = await buildRecord(userId, payload);
   const id = crypto.randomUUID();
   const fprNo = cleanText(payload.fprNo) || await nextFprNo(userId);
-  const inserted = await prisma.$queryRawUnsafe(`INSERT INTO "FinishingReturn" ("id", "userId", "fprNo", "returnDate", "issueId", "issueNo", "worksiteType", "processName", "processRate", "sourceType", "lotNo", "productSku", "partyId", "partyName", "returnQty", "shortQty", "stockInQty", "pcsDetails", "remarks", "preparedBy", "checkedBy", "issueBy", "expectedRequiredDate", "status", "createdAt", "updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18::jsonb,$19,$20,$21,$22,$23,$24,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING ${COLUMNS}`,
-    id, userId, fprNo, data.returnDate, data.issueId, data.issueNo, data.worksiteType, data.processName, data.processRate, data.sourceType, data.lotNo, data.productSku, data.partyId, data.partyName, data.returnQty, data.shortQty, data.stockInQty, JSON.stringify(data.pcsDetails), data.remarks, data.preparedBy, data.checkedBy, data.issueBy, data.expectedRequiredDate, data.status);
+  const inserted = await prisma.$queryRawUnsafe(`INSERT INTO "FinishingReturn" ("id", "userId", "fprNo", "returnDate", "issueId", "issueNo", "worksiteType", "processName", "processRate", "sourceType", "lotNo", "productSku", "partyId", "partyName", "partyChallanNo", "returnQty", "shortQty", "stockInQty", "additionalExpense", "additionalExpenses", "pcsDetails", "remarks", "preparedBy", "checkedBy", "issueBy", "repairingBy", "expectedRequiredDate", "status", "createdAt", "updatedAt") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb,$21::jsonb,$22,$23,$24,$25,$26,$27,$28,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP) RETURNING ${COLUMNS}`,
+    id, userId, fprNo, data.returnDate, data.issueId, data.issueNo, data.worksiteType, data.processName, data.processRate, data.sourceType, data.lotNo, data.productSku, data.partyId, data.partyName, data.partyChallanNo, data.returnQty, data.shortQty, data.stockInQty, data.additionalExpense, JSON.stringify(data.additionalExpenses), JSON.stringify(data.pcsDetails), data.remarks, data.preparedBy, data.checkedBy, data.issueBy, data.repairingBy, data.expectedRequiredDate, data.status);
   return inserted[0];
+}
+
+export async function updateFinishingReturnRepo(userId, id, payload = {}) {
+  await Promise.all([ensureTable(), ensureFinishingPcsIssueTable()]);
+  const existingRows = await prisma.$queryRawUnsafe(
+    `SELECT "id" FROM "FinishingReturn" WHERE "id"=$1 AND "userId"=$2 LIMIT 1`,
+    id,
+    userId,
+  );
+  if (!existingRows?.length) {
+    const error = new Error("Finishing Return not found.");
+    error.statusCode = 404;
+    throw error;
+  }
+
+  const data = await buildRecord(userId, payload, id);
+  const updated = await prisma.$queryRawUnsafe(
+    `UPDATE "FinishingReturn" SET "returnDate"=$3, "issueId"=$4, "issueNo"=$5, "worksiteType"=$6, "processName"=$7, "processRate"=$8, "sourceType"=$9, "lotNo"=$10, "productSku"=$11, "partyId"=$12, "partyName"=$13, "partyChallanNo"=$14, "returnQty"=$15, "shortQty"=$16, "stockInQty"=$17, "additionalExpense"=$18, "additionalExpenses"=$19::jsonb, "pcsDetails"=$20::jsonb, "remarks"=$21, "preparedBy"=$22, "checkedBy"=$23, "issueBy"=$24, "repairingBy"=$25, "expectedRequiredDate"=$26, "status"=$27, "updatedAt"=CURRENT_TIMESTAMP WHERE "id"=$1 AND "userId"=$2 RETURNING ${COLUMNS}`,
+    id, userId, data.returnDate, data.issueId, data.issueNo, data.worksiteType,
+    data.processName, data.processRate, data.sourceType, data.lotNo, data.productSku,
+    data.partyId, data.partyName, data.partyChallanNo, data.returnQty, data.shortQty, data.stockInQty,
+    data.additionalExpense, JSON.stringify(data.additionalExpenses), JSON.stringify(data.pcsDetails), data.remarks, data.preparedBy, data.checkedBy,
+    data.issueBy, data.repairingBy, data.expectedRequiredDate, data.status,
+  );
+  return updated[0];
 }
 
 export async function deleteFinishingReturnRepo(userId, id) {
