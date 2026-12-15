@@ -1,4 +1,4 @@
-import { clearAmazonToken } from "../client/spApiClient.js";
+import { clearAmazonToken, connectionAlert } from "../client/spApiClient.js";
 import axios from "axios";
 import prisma from "../../../config/prisma.js";
 import { LWA_TOKEN_URL, SP_API_REGIONS, MARKETPLACE_IDS } from "../common/constants.js";
@@ -392,7 +392,7 @@ export async function getAmazonAccountsStatus(userId) {
           lastOrderSyncAt: acc.connection.lastOrderSyncAt,
           lastInventorySyncAt: acc.connection.lastInventorySyncAt,
           lastProductSyncAt: acc.connection.lastProductSyncAt,
-          lastError: acc.connection.lastError ? "Amazon connection error" : null,
+          lastError: connectionAlert(acc.connection.lastError),
           hasRefreshToken: Boolean(acc.connection.encryptedRefreshToken),
         }
       : null,

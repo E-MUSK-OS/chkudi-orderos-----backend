@@ -146,7 +146,7 @@ test("sanitize upstream errors, nested secrets and webstore inputs", () => {
 });
 import axios from "axios";
 
-import { getLwaAccessToken } from "../../src/modules/amazon/client/spApiClient.js";
+import { connectionAlert, getLwaAccessToken } from "../../src/modules/amazon/client/spApiClient.js";
 import { disconnectAmazonAccount } from "../../src/modules/amazon/auth/amazonAuth.service.js";
 
 test("cached access is rechecked after rotation and disconnect", async t => {
@@ -160,6 +160,19 @@ test("cached access is rechecked after rotation and disconnect", async t => {
   assert.equal(await getLwaAccessToken("account", db), "1");
   c.encryptedRefreshToken = encryptToken(secret);
   assert.equal(await getLwaAccessToken("account", db), "2");
+  const originalKey = process.env.AMAZON_TOKEN_ENCRYPTION_KEY;
+  try {
+    process.env.AMAZON_TOKEN_ENCRYPTION_KEY = randomBytes(32).toString("hex");
+    await assert.rejects(getLwaAccessToken("account", db), error => {
+      const diagnostic = normalizeAmazonError(error, "SP-API");
+      assert.equal(diagnostic.statusCode, 503);
+      assert.match(connectionAlert("Order Sync Error: " + diagnostic.message), /server encryption key/);
+      assert.equal(connectionAlert(secret), "Amazon connection error");
+      return true;
+    });
+  } finally {
+    process.env.AMAZON_TOKEN_ENCRYPTION_KEY = originalKey;
+  }
   c.status = "NOT_CONNECTED";
   await assert.rejects(getLwaAccessToken("account", db), /Inactive/);
   assert.equal(calls, 2);

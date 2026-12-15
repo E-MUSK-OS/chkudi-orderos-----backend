@@ -11,10 +11,32 @@ import prisma from "../../../config/prisma.js";
 // Key: marketplaceAccountId, Value: { accessToken, expiresAt }
 const tokenCache = new Map();
 
+const connectionMessages = {
+  key: "Cannot decrypt Amazon credentials. Check the server encryption key.",
+  seller: "Amazon seller is not approved in this server's configuration.",
+  inactive: "Inactive Amazon connection.",
+  lwa: "Check the server's Amazon LWA credentials.",
+};
+
+class AmazonConnectionError extends Error {
+  constructor(reason) {
+    super(connectionMessages[reason]);
+    this.statusCode = 503;
+  }
+}
+
+// Only expose known diagnostics. Historical errors may contain internal details.
+export function connectionAlert(lastError) {
+  if (!lastError) return null;
+  return Object.values(connectionMessages).find(message => lastError.endsWith(message))
+    || "Amazon connection error";
+}
+
 /**
  * Normalizes Amazon SP-API error responses into human-readable Error instances.
  */
 export function normalizeAmazonError(error, context = "") {
+  if (error instanceof AmazonConnectionError) return error;
   const status = error.response?.status ?? error.status;
   const err = new Error("Amazon request failed " + context + (Number.isInteger(status) ? " (HTTP " + status + ")" : ""));
   err.status = status;
@@ -40,16 +62,33 @@ export async function getLwaAccessToken(marketplaceAccountId, db = prisma) {
       connection.environment !== "PRODUCTION" || connection.status !== "CONNECTED" ||
       account.connectionStatus !== "CONNECTED" || !connection.encryptedRefreshToken) {
     clearAmazonToken(marketplaceAccountId);
-    throw new Error("Inactive Amazon connection.");
+    throw new AmazonConnectionError("inactive");
   }
-  assertApproved(account.userId, account.amazonSellerId || account.sellerCode);
-  getEncryptionKey();
-  const fingerprint = createHash("sha256").update(connection.encryptedRefreshToken).digest("hex");
+  try {
+    assertApproved(account.userId, account.amazonSellerId || account.sellerCode);
+  } catch {
+    clearAmazonToken(marketplaceAccountId);
+    throw new AmazonConnectionError("seller");
+  }
+  let fingerprint;
+  try {
+    fingerprint = createHash("sha256").update(getEncryptionKey()).update(connection.encryptedRefreshToken).digest("hex");
+  } catch {
+    clearAmazonToken(marketplaceAccountId);
+    throw new AmazonConnectionError("key");
+  }
   const cached = tokenCache.get(marketplaceAccountId);
   if (cached?.fingerprint === fingerprint && cached.expiresAt > Date.now() + 300000) return cached.accessToken;
+  let refreshToken;
+  try {
+    refreshToken = decryptToken(connection.encryptedRefreshToken);
+  } catch {
+    clearAmazonToken(marketplaceAccountId);
+    throw new AmazonConnectionError("key");
+  }
   let token;
   try {
-    token = await exchangeRefreshToken(decryptToken(connection.encryptedRefreshToken));
+    token = await exchangeRefreshToken(refreshToken);
   } catch (error) {
     clearAmazonToken(marketplaceAccountId);
     if (error.revoked) {
@@ -76,7 +115,7 @@ export async function exchangeRefreshToken(rawRefreshToken) {
   const clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) {
-    throw new Error("AMAZON_LWA_CLIENT_ID or AMAZON_LWA_CLIENT_SECRET is not configured on the server.");
+    throw new AmazonConnectionError("lwa");
   }
 
   try {

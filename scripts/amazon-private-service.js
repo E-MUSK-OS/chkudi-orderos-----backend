@@ -207,7 +207,14 @@ export async function run(db, mode, ids, prompt, report, verify = probe) {
   if (mode === "test") {
     if (old?.status !== "CONNECTED" || before.account.connectionStatus !== "CONNECTED" ||
         !old.encryptedRefreshToken) throw new Error("No active connection.");
-    await verify(decryptToken(old.encryptedRefreshToken), sellerId, true, report);
+    let token;
+    try {
+      token = decryptToken(old.encryptedRefreshToken);
+    } catch {
+      report("Cannot decrypt Amazon credentials. Verify AMAZON_TOKEN_ENCRYPTION_KEY on this host.");
+      throw new Error("Unreadable Amazon token.");
+    }
+    await verify(token, sellerId, true, report);
     return;
   }
   const token = await prompt();
