@@ -220,4 +220,14 @@ export const clearAuthCookies = (req, res) => {
     res.clearCookie("accessToken", hostOnlyClearOpts);
     res.clearCookie("refreshToken", hostOnlyClearOpts);
   }
+  const isHttps = Boolean(
+    req?.secure ||
+      String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase() === "https"
+  );
+  res.clearCookie("msa_token", {
+    httpOnly: true,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
+    path: "/api/v1/marketing-saas",
+  });
 };

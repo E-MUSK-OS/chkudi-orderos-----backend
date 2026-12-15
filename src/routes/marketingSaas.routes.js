@@ -1,6 +1,9 @@
+import crypto from "crypto";
 import http from "http";
 import https from "https";
 import { Router } from "express";
+import prisma from "../config/prisma.js";
+import { verifyAccessToken } from "../utils/jwt.js";
 
 const router = Router();
 
@@ -15,14 +18,99 @@ function getTargetBaseUrl() {
   ).replace(/\/+$/, "");
 }
 
-function getCookieOptions() {
-  const isProd = process.env.NODE_ENV === "production";
+function getCookieOptions(req) {
+  const isHttps = Boolean(
+    req?.secure ||
+      String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase() === "https"
+  );
   return {
     httpOnly: true,
-    sameSite: isProd ? "none" : "lax",
-    secure: isProd,
+    sameSite: isHttps ? "none" : "lax",
+    secure: isHttps,
     path: COOKIE_PATH,
   };
+}
+
+function resolveOrderOsUserId(req) {
+  try {
+    const authHeader = req.headers.authorization;
+    const headerToken =
+      authHeader && authHeader.startsWith("Bearer ")
+        ? authHeader.split(" ")[1]
+        : null;
+    const token = headerToken || req.cookies?.accessToken || null;
+    if (!token) return null;
+    const decoded = verifyAccessToken(token);
+    return decoded?.id || null;
+  } catch {
+    return null;
+  }
+}
+
+async function getConnectionForUser(userId) {
+  if (!userId) return null;
+  if (prisma.marketingSaasConnection) {
+    return prisma.marketingSaasConnection.findUnique({ where: { userId } });
+  }
+  const rows = await prisma.$queryRaw`
+    SELECT * FROM "Marketing_Saas_Connections" WHERE "userId" = ${userId} LIMIT 1
+  `;
+  return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
+}
+
+async function upsertConnectionForUser(userId, saasUser, saasToken) {
+  if (!userId || !saasUser?.id || !saasToken) return;
+  const now = new Date();
+  if (prisma.marketingSaasConnection) {
+    await prisma.marketingSaasConnection.upsert({
+      where: { userId },
+      update: {
+        saasUserId: String(saasUser.id),
+        saasEmail: String(saasUser.email || ""),
+        saasName: String(saasUser.name || ""),
+        saasRole: String(saasUser.role || "USER"),
+        saasToken: String(saasToken),
+        updatedAt: now,
+      },
+      create: {
+        id: crypto.randomUUID(),
+        userId,
+        saasUserId: String(saasUser.id),
+        saasEmail: String(saasUser.email || ""),
+        saasName: String(saasUser.name || ""),
+        saasRole: String(saasUser.role || "USER"),
+        saasToken: String(saasToken),
+      },
+    });
+    return;
+  }
+
+  const id = crypto.randomUUID();
+  await prisma.$executeRaw`
+    INSERT INTO "Marketing_Saas_Connections" (
+      "id", "userId", "saasUserId", "saasEmail", "saasName", "saasRole", "saasToken", "createdAt", "updatedAt"
+    ) VALUES (
+      ${id}, ${userId}, ${String(saasUser.id)}, ${String(saasUser.email || "")}, ${String(saasUser.name || "")}, ${String(saasUser.role || "USER")}, ${String(saasToken)}, ${now}, ${now}
+    )
+    ON CONFLICT ("userId") DO UPDATE SET
+      "saasUserId" = EXCLUDED."saasUserId",
+      "saasEmail" = EXCLUDED."saasEmail",
+      "saasName" = EXCLUDED."saasName",
+      "saasRole" = EXCLUDED."saasRole",
+      "saasToken" = EXCLUDED."saasToken",
+      "updatedAt" = EXCLUDED."updatedAt"
+  `;
+}
+
+async function deleteConnectionForUser(userId) {
+  if (!userId) return;
+  if (prisma.marketingSaasConnection) {
+    await prisma.marketingSaasConnection.deleteMany({ where: { userId } });
+    return;
+  }
+  await prisma.$executeRaw`
+    DELETE FROM "Marketing_Saas_Connections" WHERE "userId" = ${userId}
+  `;
 }
 
 function forwardToMarketingSaas(req, targetUrl, headers, jsonBodyBuffer) {
@@ -68,15 +156,24 @@ function forwardToMarketingSaas(req, targetUrl, headers, jsonBodyBuffer) {
   });
 }
 
-router.post("/auth/logout", (req, res) => {
-  res.clearCookie(COOKIE_NAME, getCookieOptions());
-  res.status(200).json({ success: true });
+router.post("/auth/logout", async (req, res, next) => {
+  try {
+    const orderOsUserId = resolveOrderOsUserId(req);
+    if (orderOsUserId) {
+      await deleteConnectionForUser(orderOsUserId);
+    }
+    res.clearCookie(COOKIE_NAME, getCookieOptions(req));
+    res.status(200).json({ success: true });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.use(async (req, res) => {
   const subPath = req.url.replace(/^\/+/, "");
   const targetBase = getTargetBaseUrl();
   const targetUrl = `${targetBase}/${subPath}`;
+  const orderOsUserId = resolveOrderOsUserId(req);
 
   const headers = {};
   if (req.headers["content-type"]) {
@@ -86,7 +183,18 @@ router.use(async (req, res) => {
     headers["content-length"] = req.headers["content-length"];
   }
 
-  const msaToken = req.cookies?.[COOKIE_NAME];
+  let msaToken = null;
+  if (orderOsUserId) {
+    try {
+      const conn = await getConnectionForUser(orderOsUserId);
+      msaToken = conn?.saasToken || null;
+    } catch {
+      msaToken = null;
+    }
+  } else {
+    msaToken = req.cookies?.[COOKIE_NAME] || null;
+  }
+
   if (msaToken) {
     headers["authorization"] = `Bearer ${msaToken}`;
   }
@@ -112,7 +220,7 @@ router.use(async (req, res) => {
     });
   }
 
-  // Exchange one-time code and store JWT strictly in an HttpOnly cookie
+  // Exchange one-time code, save per-OrderOS-user binding in DB, and set HttpOnly cookie
   if (req.method === "POST" && req.path === "/auth/exchange-code") {
     let parsedJson = null;
     try {
@@ -131,8 +239,20 @@ router.use(async (req, res) => {
         .json(parsedJson || { success: false, message: "Code exchange failed" });
     }
 
+    if (orderOsUserId) {
+      try {
+        await upsertConnectionForUser(
+          orderOsUserId,
+          parsedJson.data.user,
+          parsedJson.data.token
+        );
+      } catch (err) {
+        console.error("Failed to save MarketingSaasConnection:", err);
+      }
+    }
+
     res.cookie(COOKIE_NAME, parsedJson.data.token, {
-      ...getCookieOptions(),
+      ...getCookieOptions(req),
       maxAge: COOKIE_MAX_AGE_MS,
     });
 
@@ -147,7 +267,10 @@ router.use(async (req, res) => {
     req.path === "/auth/me" &&
     (upstreamRes.status === 401 || upstreamRes.status === 404)
   ) {
-    res.clearCookie(COOKIE_NAME, getCookieOptions());
+    if (orderOsUserId) {
+      await deleteConnectionForUser(orderOsUserId).catch(() => {});
+    }
+    res.clearCookie(COOKIE_NAME, getCookieOptions(req));
   }
 
   res.setHeader("content-type", upstreamRes.contentType);
