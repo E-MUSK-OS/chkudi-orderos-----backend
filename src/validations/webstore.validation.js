@@ -41,22 +41,11 @@ export const createWebstoreSchema = z.object({
   warehouseCode: z.string().trim().optional().or(z.literal("")).nullable(),
 
   sellerId: z.string().trim().optional().or(z.literal("")).nullable(),
-  secretKey: z.string().trim().optional().or(z.literal("")).nullable(),
   marketplaceId: z.string().trim().optional().or(z.literal("")).nullable(),
-  authToken: z.string().trim().optional().or(z.literal("")).nullable(),
-  awsAccessKey: z.string().trim().optional().or(z.literal("")).nullable(),
   endPoints: z.string().trim().optional().or(z.literal("")).nullable(),
 
-  spapiOauthCode: z.string().trim().optional().or(z.literal("")).nullable(),
   sellingPartnerId: z.string().trim().optional().or(z.literal("")).nullable(),
-  mwsAuthToken: z.string().trim().optional().or(z.literal("")).nullable(),
-  refreshToken: z.string().trim().optional().or(z.literal("")).nullable(),
-  accessToken: z.string().trim().optional().or(z.literal("")).nullable(),
   spMarketplaceId: z.string().trim().optional().or(z.literal("")).nullable(),
-  spClientId: z.string().trim().optional().or(z.literal("")).nullable(),
-  spClientSecret: z.string().trim().optional().or(z.literal("")).nullable(),
-  spAwsAccessKey: z.string().trim().optional().or(z.literal("")).nullable(),
-  spAwsSecretKey: z.string().trim().optional().or(z.literal("")).nullable(),
 });
 
 export const updateWebstoreSchema = createWebstoreSchema.partial();

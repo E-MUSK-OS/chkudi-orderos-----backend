@@ -7,7 +7,7 @@ export function getActivityContext() {
 }
 
 export const SENSITIVE_KEY_RE =
-  /password|token|otp|secret|apikey|api_key|authorization|cookie|cvv|cardnumber|pin/i;
+  /spapiOauthCode|spClientId|awsAccessKey|credentials|password|token|otp|secret|apikey|api_key|authorization|cookie|cvv|cardnumber|pin/i;
 
 export const IGNORED_DIFF_FIELDS = new Set([
   "id",
@@ -475,7 +475,7 @@ export function computeFieldChanges(beforeRecord, reqBody, afterRecord) {
 
   for (const [key, rawAfter] of Object.entries(candidateAfter)) {
     if (specialArrayKeys.has(key)) continue;
-    if (IGNORED_DIFF_FIELDS.has(key)) continue;
+    if (IGNORED_DIFF_FIELDS.has(key) || SENSITIVE_KEY_RE.test(key)) continue;
     if (
       Array.isArray(rawAfter) ||
       (rawAfter && typeof rawAfter === "object" && !(rawAfter instanceof Date) && typeof rawAfter.toNumber !== "function")

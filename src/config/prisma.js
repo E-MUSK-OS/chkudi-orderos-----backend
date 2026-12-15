@@ -8,7 +8,14 @@ import {
 } from "../utils/activityContext.js";
 
 export const basePrisma = new PrismaClient({
-  log: ["query", "error", "warn"],
+  log: ["warn"],
+  omit: {
+    webstore: {
+      authToken: true, secretKey: true, awsAccessKey: true,
+      spapiOauthCode: true, mwsAuthToken: true, refreshToken: true, accessToken: true,
+      spClientId: true, spClientSecret: true, spAwsAccessKey: true, spAwsSecretKey: true,
+    },
+  },
 });
 
 const MUTATION_OPS = new Set([

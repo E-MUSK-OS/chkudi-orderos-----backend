@@ -69,6 +69,30 @@ export const signup = async (req, res) => {
   }
 };
 
+const loginErrors = new Set([
+  "Invalid email or password",
+  "Account is inactive",
+  "Your account has been locked by NetuTechno.",
+  "Login verification session expired. Please login again.",
+  "Invalid OTP",
+  "OTP has expired",
+  "Account unavailable",
+  "Too many OTP requests. Please try again later.",
+]);
+
+function sendLoginError(res, error) {
+  if (error instanceof ZodError) {
+    return res.status(400).json({ success: false, message: error.issues[0].message });
+  }
+  if (loginErrors.has(error?.message)) {
+    return res.status(400).json({ success: false, message: error.message });
+  }
+  return res.status(500).json({
+    success: false,
+    message: "Sign-in is temporarily unavailable. Please try again later.",
+  });
+}
+
 export const login = async (req, res) => {
   try {
     const data = loginSchema.parse(req.body);
@@ -114,17 +138,7 @@ export const login = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    if (error instanceof ZodError) {
-      return res.status(400).json({
-        success: false,
-        message: error.issues[0].message,
-      });
-    }
-
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-    });
+    return sendLoginError(res, error);
   }
 };
 
@@ -164,17 +178,7 @@ export const verifyLoginOtp = async (req, res) => {
       data: result,
     });
   } catch (error) {
-    if (error instanceof ZodError) {
-      return res.status(400).json({
-        success: false,
-        message: error.issues[0].message,
-      });
-    }
-
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-    });
+    return sendLoginError(res, error);
   }
 };
 
@@ -189,17 +193,7 @@ export const resendLoginOtp = async (req, res) => {
       message: "OTP sent successfully",
     });
   } catch (error) {
-    if (error instanceof ZodError) {
-      return res.status(400).json({
-        success: false,
-        message: error.issues[0].message,
-      });
-    }
-
-    return res.status(400).json({
-      success: false,
-      message: error.message,
-    });
+    return sendLoginError(res, error);
   }
 };
 

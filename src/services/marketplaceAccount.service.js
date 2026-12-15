@@ -71,8 +71,8 @@ export const getMarketplaceAccountsService = async (
   query
 ) => {
   return await getMarketplaceAccounts({
-    userId,
     ...query,
+    userId,
   });
 };
 
@@ -123,6 +123,12 @@ export const updateMarketplaceAccountService = async (
   // ======================================================
   // Duplicate Seller Code
   // ======================================================
+
+  if ((data.marketplaceId && data.marketplaceId !== account.marketplaceId && (account.connection || account.amazonSellerId)) ||
+      (account.marketplace.marketplaceCode === "AMAZON" && (account.connection || account.amazonSellerId) &&
+       data.sellerCode && data.sellerCode !== account.sellerCode)) {
+    throw new Error("Cannot change a linked marketplace or Amazon seller.");
+  }
 
   if (data.sellerCode) {
 
@@ -207,6 +213,8 @@ export const connectMyntraAccountService = async (
   if (account.userId !== userId) {
     throw new Error("Unauthorized.");
   }
+
+  if (account.marketplace.marketplaceCode === "AMAZON") throw new Error("Use private Amazon authorization.");
 
   // 1. Primary Myntra Integration Endpoints
   // EXACT API URLs:
@@ -400,6 +408,12 @@ export const disconnectMarketplaceAccountService = async (id, userId) => {
     throw new Error("Unauthorized.");
   }
 
+  if (account.marketplace.marketplaceCode === "AMAZON") {
+    const { disconnectAmazonAccount } = await import("../modules/amazon/auth/amazonAuth.service.js");
+    await disconnectAmazonAccount(userId, id);
+    return getMarketplaceAccountById(id);
+  }
+
   await prisma.marketplaceConnection.deleteMany({
     where: {
       marketplaceAccountId: id,
@@ -431,9 +445,5 @@ export const getMarketplaceConnectionService = async (id, userId) => {
     throw new Error("Unauthorized.");
   }
 
-  return await prisma.marketplaceConnection.findUnique({
-    where: {
-      marketplaceAccountId: id,
-    },
-  });
+  return account.connection;
 };

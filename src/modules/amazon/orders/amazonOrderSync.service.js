@@ -228,6 +228,10 @@ async function processSingleAmazonOrder({ userId, marketplaceAccountId, amazonOr
     },
   });
 
+  if (existingOrder && existingOrder.marketplaceAccountId !== marketplaceAccountId) {
+    throw new Error("Order number already belongs to another or unassigned account.");
+  }
+
   const orderData = {
     userId,
     marketplaceAccountId,
@@ -258,7 +262,7 @@ async function processSingleAmazonOrder({ userId, marketplaceAccountId, amazonOr
 
   if (existingOrder) {
     savedOrder = await prisma.order.update({
-      where: { id: existingOrder.id },
+      where: { id: existingOrder.id, userId, marketplaceAccountId },
       data: orderData,
     });
   } else {

@@ -4,12 +4,11 @@ const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12; // 96 bits recommended for GCM
 const AUTH_TAG_LENGTH = 16;
 
-/**
- * Returns a 32-byte Buffer encryption key.
- * Uses AMAZON_TOKEN_ENCRYPTION_KEY or derives from JWT_ACCESS_SECRET as fallback.
- */
-function getEncryptionKey() {
-  const secret = process.env.AMAZON_TOKEN_ENCRYPTION_KEY || process.env.JWT_ACCESS_SECRET || "chkudi-orderos-amazon-default-key-32bytes!";
+// Preserve legacy SHA-256 derivation and ciphertext layout.
+export function getEncryptionKey(secret = process.env.AMAZON_TOKEN_ENCRYPTION_KEY) {
+  if (!secret || Buffer.byteLength(secret.trim()) < 32 || secret === process.env.JWT_ACCESS_SECRET) {
+    throw new Error("Configure an independent AMAZON_TOKEN_ENCRYPTION_KEY (at least 32 bytes).");
+  }
   return crypto.createHash("sha256").update(String(secret)).digest();
 }
 
@@ -17,9 +16,9 @@ function getEncryptionKey() {
  * Encrypts a plaintext string (e.g. LWA Refresh Token) using AES-256-GCM.
  * Output format: base64(iv + authTag + ciphertext)
  */
-export function encryptToken(plainText) {
+export function encryptToken(plainText, secret) {
   if (!plainText) return null;
-  const key = getEncryptionKey();
+  const key = getEncryptionKey(secret);
   const iv = crypto.randomBytes(IV_LENGTH);
   const cipher = crypto.createCipheriv(ALGORITHM, key, iv, { authTagLength: AUTH_TAG_LENGTH });
   
@@ -34,9 +33,9 @@ export function encryptToken(plainText) {
 /**
  * Decrypts an encrypted token previously encrypted with encryptToken.
  */
-export function decryptToken(encryptedBase64) {
+export function decryptToken(encryptedBase64, secret) {
   if (!encryptedBase64) return null;
-  const key = getEncryptionKey();
+  const key = getEncryptionKey(secret);
   const combined = Buffer.from(encryptedBase64, "base64");
 
   if (combined.length < IV_LENGTH + AUTH_TAG_LENGTH) {

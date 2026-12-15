@@ -64,7 +64,7 @@ export async function getOrderShippingDetails({ marketplaceAccountId, userId, or
     if (trackingId) {
       // Update Order tracking in OrderOS
       await prisma.order.updateMany({
-        where: { userId, orderNumber },
+        where: { userId, marketplaceAccountId, orderNumber },
         data: {
           trackingId,
           courierName: "Amazon Easy Ship",

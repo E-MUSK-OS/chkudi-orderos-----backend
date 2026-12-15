@@ -42,8 +42,8 @@ export async function handleAmazonOAuthCallbackController(req, res) {
 
   try {
     if (error) {
-      amazonLogger.error("Amazon OAuth returned error parameter", { error, error_description });
-      const errMsg = encodeURIComponent(error_description || error || "Amazon authorization was denied or failed.");
+      amazonLogger.error("Amazon OAuth denied");
+      const errMsg = encodeURIComponent("Amazon authorization was denied or failed.");
       return res.redirect(`${frontendUrl}/dashboard/settings/amazon?status=error&message=${errMsg}`);
     }
 
@@ -68,9 +68,9 @@ export async function handleAmazonOAuthCallbackController(req, res) {
       `${frontendUrl}/dashboard/settings/amazon?status=success&sellerId=${encodeURIComponent(result.sellerId || "")}&accountId=${encodeURIComponent(result.account?.id || "")}`
     );
   } catch (err) {
-    amazonLogger.error("Failed to process Amazon OAuth callback", { error: err.message });
+    amazonLogger.error("Failed to process Amazon OAuth callback");
     return res.redirect(
-      `${frontendUrl}/dashboard/settings/amazon?status=error&message=${encodeURIComponent(err.message || "Failed to complete Amazon authorization.")}`
+      `${frontendUrl}/dashboard/settings/amazon?status=error&message=${encodeURIComponent("Failed to complete Amazon authorization.")}`
     );
   }
 }

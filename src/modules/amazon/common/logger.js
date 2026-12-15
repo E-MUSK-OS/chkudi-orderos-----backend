@@ -12,7 +12,7 @@ const SENSITIVE_KEYS = [
   "authorization",
   "x-amz-access-token",
   "credentials",
-  "encryptedRefreshToken",
+  "token", "secret", "state", "headers", "config",
 ];
 
 export function redactSensitive(obj) {
@@ -45,7 +45,7 @@ export const amazonLogger = {
   },
   error: (message, error = {}) => {
     const errorDetails = error instanceof Error
-      ? { message: error.message, stack: error.stack }
+      ? { status: error.status }
       : error;
     console.error(`[Amazon SP-API] ❌ ${message}`, JSON.stringify(redactSensitive(errorDetails)));
   },

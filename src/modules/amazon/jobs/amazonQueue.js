@@ -135,7 +135,8 @@ export async function initAmazonQueue() {
         }
 
         if (type === "TOKEN_HEALTH") {
-          return await getLwaAccessToken(marketplaceAccountId);
+          await getLwaAccessToken(marketplaceAccountId);
+          return { healthy: true };
         }
 
         throw new Error(`Unknown job type: ${type}`);

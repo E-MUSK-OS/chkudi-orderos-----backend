@@ -1,7 +1,9 @@
 import axios from "axios";
 import { v4 as uuidv4 } from "uuid";
-import { LWA_TOKEN_URL, SP_API_REGIONS, MARKETPLACE_IDS } from "../common/constants.js";
-import { decryptToken } from "../common/crypto.js";
+import { LWA_TOKEN_URL, SP_API_REGIONS } from "../common/constants.js";
+import { createHash } from "node:crypto";
+import { assertApproved } from "../auth/privatePolicy.js";
+import { decryptToken, getEncryptionKey } from "../common/crypto.js";
 import { amazonLogger } from "../common/logger.js";
 import prisma from "../../../config/prisma.js";
 
@@ -13,63 +15,63 @@ const tokenCache = new Map();
  * Normalizes Amazon SP-API error responses into human-readable Error instances.
  */
 export function normalizeAmazonError(error, context = "") {
-  if (error.response?.data?.errors && Array.isArray(error.response.data.errors)) {
-    const errorDetails = error.response.data.errors
-      .map((e) => `[${e.code}] ${e.message}${e.details ? ` (${e.details})` : ""}`)
-      .join(" | ");
-    const err = new Error(`Amazon SP-API Error ${context}: ${errorDetails}`);
-    err.status = error.response.status;
-    err.amazonErrors = error.response.data.errors;
-    return err;
-  }
-
-  const status = error.response?.status;
-  const msg = error.response?.data?.message || error.message;
-  const err = new Error(`Amazon SP-API Request Failed ${context} (Status ${status}): ${msg}`);
+  const status = error.response?.status ?? error.status;
+  const err = new Error("Amazon request failed " + context + (Number.isInteger(status) ? " (HTTP " + status + ")" : ""));
   err.status = status;
   return err;
 }
 
-/**
- * Retrieves a valid LWA Access Token for a MarketplaceAccount.
- * Checks memory cache first; refreshes via Amazon LWA if expired or expiring within 5 minutes.
- */
-export async function getLwaAccessToken(marketplaceAccountId) {
-  const cached = tokenCache.get(marketplaceAccountId);
-  const now = Date.now();
+export function clearAmazonToken(id) {
+  tokenCache.delete(id);
+}
 
-  // If token is cached and valid for at least 5 more minutes, reuse it
-  if (cached && cached.expiresAt > now + 5 * 60 * 1000) {
-    return cached.accessToken;
-  }
-
-  // Fetch connection from database
-  const connection = await prisma.marketplaceConnection.findUnique({
+export async function getLwaAccessToken(marketplaceAccountId, db = prisma) {
+  // Check current authorization even on cache hits across multiple workers.
+  const connection = await db.marketplaceConnection.findUnique({
     where: { marketplaceAccountId },
-    include: { marketplaceAccount: true },
+    include: { marketplaceAccount: { include: {
+      marketplace: true, user: { select: { isActive: true, isLocked: true, isVerified: true } },
+    } } },
   });
-
-  if (!connection) {
-    throw new Error(`Marketplace connection not found for account ${marketplaceAccountId}`);
+  const account = connection?.marketplaceAccount;
+  if (!account?.isActive || !account.user.isActive || account.user.isLocked || !account.user.isVerified ||
+      !account.marketplace.isActive || account.marketplace.marketplaceCode !== "AMAZON" ||
+      (connection.userId != null && connection.userId !== account.userId) ||
+      connection.environment !== "PRODUCTION" || connection.status !== "CONNECTED" ||
+      account.connectionStatus !== "CONNECTED" || !connection.encryptedRefreshToken) {
+    clearAmazonToken(marketplaceAccountId);
+    throw new Error("Inactive Amazon connection.");
   }
-
-  // Resolve refresh token (prefer encryptedRefreshToken column, fallback to credentials.refreshToken)
-  let rawRefreshToken = null;
-  if (connection.encryptedRefreshToken) {
-    rawRefreshToken = decryptToken(connection.encryptedRefreshToken);
-  } else if (connection.credentials && typeof connection.credentials === "object") {
-    const creds = connection.credentials;
-    if (creds.encryptedRefreshToken) {
-      rawRefreshToken = decryptToken(creds.encryptedRefreshToken);
-    } else if (creds.refreshToken) {
-      rawRefreshToken = creds.refreshToken;
+  assertApproved(account.userId, account.amazonSellerId || account.sellerCode);
+  getEncryptionKey();
+  const fingerprint = createHash("sha256").update(connection.encryptedRefreshToken).digest("hex");
+  const cached = tokenCache.get(marketplaceAccountId);
+  if (cached?.fingerprint === fingerprint && cached.expiresAt > Date.now() + 300000) return cached.accessToken;
+  let token;
+  try {
+    token = await exchangeRefreshToken(decryptToken(connection.encryptedRefreshToken));
+  } catch (error) {
+    clearAmazonToken(marketplaceAccountId);
+    if (error.revoked) {
+      await db.$transaction(async tx => {
+        const changed = await tx.marketplaceConnection.updateMany({
+          where: { id: connection.id, updatedAt: connection.updatedAt, status: "CONNECTED" },
+          data: { status: "FAILED", lastError: "Amazon authorization expired. Reconnect." },
+        });
+        if (changed.count) await tx.marketplaceAccount.updateMany({
+          where: { id: marketplaceAccountId, userId: account.userId, connectionStatus: "CONNECTED" },
+          data: { connectionStatus: "FAILED" },
+        });
+      });
     }
+    throw error;
   }
+  tokenCache.set(marketplaceAccountId, { ...token, fingerprint });
+  return token.accessToken;
+}
 
-  if (!rawRefreshToken) {
-    throw new Error(`No refresh token available for Amazon seller account ${connection.marketplaceAccount?.sellerName || marketplaceAccountId}. Please reconnect your account.`);
-  }
-
+export async function exchangeRefreshToken(rawRefreshToken) {
+  const now = Date.now();
   const clientId = process.env.AMAZON_LWA_CLIENT_ID;
   const clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET;
 
@@ -78,7 +80,6 @@ export async function getLwaAccessToken(marketplaceAccountId) {
   }
 
   try {
-    amazonLogger.info(`Refreshing LWA Access Token for seller account ${marketplaceAccountId}`);
     const res = await axios.post(
       LWA_TOKEN_URL,
       new URLSearchParams({
@@ -89,46 +90,19 @@ export async function getLwaAccessToken(marketplaceAccountId) {
       }).toString(),
       {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        timeout: 15000,
+        timeout: 15000, maxRedirects: 0,
       }
     );
 
     const { access_token, expires_in } = res.data;
-    const expiresAt = now + (Number(expires_in) || 3600) * 1000;
-
-    tokenCache.set(marketplaceAccountId, {
-      accessToken: access_token,
-      expiresAt,
-    });
-
-    // Update connection status in DB to CONNECTED if it was in error
-    if (connection.status !== "CONNECTED") {
-      await prisma.marketplaceConnection.update({
-        where: { id: connection.id },
-        data: { status: "CONNECTED", lastConnectedAt: new Date(), lastError: null },
-      });
+    if (typeof access_token !== "string" || !access_token.trim() || !(Number(expires_in) > 0)) {
+      throw new Error("Invalid LWA response");
     }
-
-    return access_token;
+    return { accessToken: access_token, expiresAt: now + Number(expires_in) * 1000 };
   } catch (error) {
-    const amazonErr = normalizeAmazonError(error, "LWA Token Refresh");
-    amazonLogger.error("Failed to refresh LWA access token", { marketplaceAccountId, error: amazonErr.message });
-
-    // Mark connection failed if refresh token is invalid or revoked
-    if (error.response?.status === 400 || error.response?.status === 401) {
-      await prisma.marketplaceConnection.update({
-        where: { id: connection.id },
-        data: {
-          status: "FAILED",
-          lastError: `Amazon Authorization Expired: ${amazonErr.message}. Please reconnect your seller account.`,
-        },
-      });
-      await prisma.marketplaceAccount.update({
-        where: { id: marketplaceAccountId },
-        data: { connectionStatus: "FAILED" },
-      });
-    }
-    throw amazonErr;
+    const sanitized = normalizeAmazonError(error, "LWA Token Refresh");
+    sanitized.revoked = error.response?.data?.error === "invalid_grant";
+    throw sanitized;
   }
 }
 
@@ -183,7 +157,7 @@ export async function executeSpApiRequest({
         params,
         data,
         headers: requestHeaders,
-        timeout,
+        timeout, maxRedirects: 0,
       });
 
       return response.data;
@@ -204,7 +178,8 @@ export async function executeSpApiRequest({
         continue;
       }
 
-      throw normalizeAmazonError(error, `[${method} ${path}]`);
+      if (status === 401) clearAmazonToken(marketplaceAccountId);
+      throw normalizeAmazonError(error, "SP-API");
     }
   }
 }

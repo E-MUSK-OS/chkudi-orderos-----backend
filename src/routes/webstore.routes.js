@@ -8,7 +8,6 @@ import {
   updateWebstore,
   toggleWebstoreStatus,
   deleteWebstore,
-  testSpapiConnection,
   getMarketPlaceAllInfoList,
   getMarketPlaceAllInfoByName,
   upsertMarketPlaceAllInfo,
@@ -23,7 +22,6 @@ router.get("/parent-webstores", verifyJWT, getParentWebstores);
 router.get("/marketplace-info", verifyJWT, getMarketPlaceAllInfoList);
 router.get("/marketplace-info/:name", verifyJWT, getMarketPlaceAllInfoByName);
 router.put("/marketplace-info", verifyJWT, upsertMarketPlaceAllInfo);
-router.post("/test-spapi", verifyJWT, testSpapiConnection);
 router.get("/:id", verifyJWT, getWebstoreById);
 router.post("/", verifyJWT, createWebstore);
 router.put("/:id", verifyJWT, updateWebstore);

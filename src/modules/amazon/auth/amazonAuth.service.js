@@ -1,3 +1,4 @@
+import { clearAmazonToken } from "../client/spApiClient.js";
 import axios from "axios";
 import prisma from "../../../config/prisma.js";
 import { LWA_TOKEN_URL, SP_API_REGIONS, MARKETPLACE_IDS } from "../common/constants.js";
@@ -55,9 +56,9 @@ export async function handleAmazonOAuthCallback({ code, state, sellingPartnerId 
 
   const clientId = process.env.AMAZON_LWA_CLIENT_ID;
   const clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET;
-  const redirectUri = process.env.AMAZON_OAUTH_REDIRECT_URI || `${process.env.BACKEND_URL || "https://api.netuorderos.io"}/api/v1/amazon/auth/callback`;
+  const redirectUri = process.env.AMAZON_OAUTH_REDIRECT_URI;
 
-  if (!clientId || !clientSecret) {
+  if (!redirectUri || !clientId || !clientSecret) {
     throw new Error("AMAZON_LWA_CLIENT_ID or AMAZON_LWA_CLIENT_SECRET is not configured on the server.");
   }
 
@@ -77,7 +78,7 @@ export async function handleAmazonOAuthCallback({ code, state, sellingPartnerId 
       }).toString(),
       {
         headers: { "Content-Type": "application/x-www-form-urlencoded" },
-        timeout: 15000,
+        timeout: 15000, maxRedirects: 0,
       }
     );
   } catch (error) {
@@ -111,12 +112,14 @@ export async function handleAmazonOAuthCallback({ code, state, sellingPartnerId 
 
   // 5. Create or update MarketplaceAccount
   let account;
-  const sellerId = sellingPartnerId || "AMAZON_SELLER";
+  const sellerId = sellingPartnerId;
+  if (!sellerId) throw new Error("Missing Amazon seller ID.");
 
   if (marketplaceAccountId) {
     account = await prisma.marketplaceAccount.findFirst({
-      where: { id: marketplaceAccountId, userId },
+      where: { id: marketplaceAccountId, userId, marketplaceId: amazonMarketplace.id },
     });
+    if (!account || (account.amazonSellerId || account.sellerCode) !== sellerId) throw new Error("Account mismatch.");
   }
 
   if (!account) {
@@ -252,7 +255,10 @@ export async function syncSellerMarketplaceParticipations(marketplaceAccountId, 
     headers: customHeaders,
   });
 
-  const participations = response.payload || [];
+  return saveParticipations(prisma, marketplaceAccountId, response.payload || []);
+}
+
+export async function saveParticipations(db, marketplaceAccountId, participations, preferredId) {
   let defaultMarketplaceId = null;
 
   for (const item of participations) {
@@ -265,7 +271,7 @@ export async function syncSellerMarketplaceParticipations(marketplaceAccountId, 
       defaultMarketplaceId = marketplace.id;
     }
 
-    await prisma.amazonSellerMarketplace.upsert({
+    await db.amazonSellerMarketplace.upsert({
       where: {
         marketplaceAccountId_marketplaceId: {
           marketplaceAccountId,
@@ -294,9 +300,9 @@ export async function syncSellerMarketplaceParticipations(marketplaceAccountId, 
   }
 
   if (defaultMarketplaceId) {
-    await prisma.marketplaceConnection.update({
+    await db.marketplaceConnection.update({
       where: { marketplaceAccountId },
-      data: { defaultMarketplaceId },
+      data: { defaultMarketplaceId: preferredId || defaultMarketplaceId },
     });
   }
 
@@ -306,43 +312,32 @@ export async function syncSellerMarketplaceParticipations(marketplaceAccountId, 
 /**
  * Disconnects an Amazon Seller Account.
  */
-export async function disconnectAmazonAccount(userId, marketplaceAccountId) {
-  const account = await prisma.marketplaceAccount.findFirst({
-    where: { id: marketplaceAccountId, userId },
-    include: { connection: true },
-  });
-
-  if (!account) {
-    throw new Error("Amazon marketplace account not found or access denied.");
-  }
-
-  if (account.connection) {
-    await prisma.marketplaceConnection.update({
+export async function disconnectAmazonAccount(userId, marketplaceAccountId, client = prisma) {
+  if (!userId || typeof marketplaceAccountId !== "string") throw new Error("Invalid account.");
+  await client.$transaction(async (db) => {
+    const account = await db.marketplaceAccount.findFirst({
+      where: { id: marketplaceAccountId, userId, marketplace: { marketplaceCode: "AMAZON" } },
+      include: { connection: true },
+    });
+    if (!account || (account.connection?.userId != null && account.connection.userId !== userId)) {
+      throw new Error("Amazon account unavailable.");
+    }
+    if (account.connection) await db.marketplaceConnection.update({
       where: { id: account.connection.id },
       data: {
-        encryptedRefreshToken: null,
-        status: "NOT_CONNECTED",
-        lastError: null,
+        encryptedRefreshToken: null, credentials: {}, tokenMetadata: {}, grantedPermissions: [],
+        authorizedAt: null, status: "NOT_CONNECTED", lastError: null,
       },
     });
-  }
-
-  await prisma.marketplaceAccount.update({
-    where: { id: account.id },
-    data: { connectionStatus: "NOT_CONNECTED" },
-  });
-
-  await prisma.amazonSyncLog.create({
-    data: {
-      userId,
-      marketplaceAccountId,
-      syncType: "AUTH_DISCONNECT",
-      status: "SUCCESS",
-      itemsProcessed: 1,
-      triggeredBy: "MANUAL",
-    },
-  });
-
+    await db.marketplaceAccount.update({
+      where: { id: account.id, userId }, data: { connectionStatus: "NOT_CONNECTED" },
+    });
+    await db.amazonSyncLog.create({ data: {
+      userId, marketplaceAccountId, syncType: "AUTH_DISCONNECT", status: "SUCCESS",
+      itemsProcessed: 1, triggeredBy: "MANUAL",
+    } });
+  }, { isolationLevel: "Serializable" });
+  clearAmazonToken(marketplaceAccountId);
   return { success: true, message: "Amazon Seller Account disconnected successfully." };
 }
 
@@ -397,7 +392,7 @@ export async function getAmazonAccountsStatus(userId) {
           lastOrderSyncAt: acc.connection.lastOrderSyncAt,
           lastInventorySyncAt: acc.connection.lastInventorySyncAt,
           lastProductSyncAt: acc.connection.lastProductSyncAt,
-          lastError: acc.connection.lastError,
+          lastError: acc.connection.lastError ? "Amazon connection error" : null,
           hasRefreshToken: Boolean(acc.connection.encryptedRefreshToken),
         }
       : null,

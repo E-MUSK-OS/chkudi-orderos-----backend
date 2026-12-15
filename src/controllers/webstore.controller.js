@@ -6,7 +6,6 @@ import {
   updateWebstoreService,
   toggleWebstoreStatusService,
   deleteWebstoreService,
-  testSpapiConnectionService,
   getMarketPlaceAllInfoListService,
   getMarketPlaceAllInfoByNameService,
   upsertMarketPlaceAllInfoService,
@@ -114,27 +113,6 @@ export const deleteWebstore = async (req, res, next) => {
     });
   } catch (err) {
     next(err);
-  }
-};
-
-export const testSpapiConnection = async (req, res, next) => {
-  try {
-    const { spClientId, spClientSecret, refreshToken } = req.body;
-    const result = await testSpapiConnectionService({
-      spClientId,
-      spClientSecret,
-      refreshToken,
-    });
-    return res.status(200).json({
-      success: true,
-      message: result.message,
-      data: result,
-    });
-  } catch (err) {
-    return res.status(400).json({
-      success: false,
-      message: err.message || "Failed to verify Amazon SP-API connection.",
-    });
   }
 };
 
