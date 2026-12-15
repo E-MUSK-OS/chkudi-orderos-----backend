@@ -34,17 +34,19 @@ try {
   if (process.env.DEBUG || process.env.NODE_DEBUG || process.execArgv.some(arg => arg.startsWith("--inspect"))) {
     console.error("Disable debug tracing before handling credentials.");
     process.exitCode = 1;
-  } else if ((["audit", "rotate-key", "check"].includes(mode) && process.argv.length === 3) ||
+  } else if ((["audit", "rotate-key", "check", "import-existing", "test-existing"].includes(mode) && process.argv.length === 3) ||
       (["test", "import"].includes(mode) && process.argv.length === 6 && (mode !== "test" || accountId !== "new"))) {
     await run(db, mode, { userId, accountId, sellerId }, hiddenInput, console.log);
   } else {
-    console.error("Use check, audit, rotate-key, import USER_ID ACCOUNT_ID_OR_new SELLER_ID, or test USER_ID ACCOUNT_ID SELLER_ID.");
+    console.error("Use check, audit, rotate-key, import-existing, test-existing, import USER_ID ACCOUNT_ID_OR_new SELLER_ID, or test USER_ID ACCOUNT_ID SELLER_ID.");
     process.exitCode = 1;
   }
 } catch (error) {
   const status = error.response?.status ?? error.status;
   const safeMessages = [
     ...Object.values(targetErrors),
+    "No matching existing seller account.", "No active connection.",
+    "Connection already exists. Use test-existing or review before reauthorization.",
     "Check requires exactly one approved user:seller pair.",
     "Check user ID, activation, verification and lock status.",
     "AMAZON marketplace missing or inactive.",

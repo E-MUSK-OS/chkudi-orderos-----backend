@@ -52,7 +52,7 @@ export async function target(db, { userId, sellerId, accountId }, inspect = fals
       { sellerCode: { equals: sellerId, mode: "insensitive" } },
     ] },
     select: { id: true, userId: true, sellerCode: true, amazonSellerId: true, isActive: true,
-      updatedAt: true, connection: { select: {
+      connectionStatus: true, updatedAt: true, connection: { select: {
         id: true, userId: true, environment: true, marketplaceRegion: true, defaultMarketplaceId: true,
         credentials: true, status: true, updatedAt: true, encryptedRefreshToken: !inspect,
       } } },
@@ -80,13 +80,18 @@ export async function target(db, { userId, sellerId, accountId }, inspect = fals
   return { account, marketplaceId: marketplace.id };
 }
 
-export async function checkSetup(db, report) {
+async function configuredSeller(db) {
   const bindings = (process.env.AMAZON_PRIVATE_SELLERS || "").split(",");
   if (bindings.length !== 1 || bindings[0].split(":").length !== 2) {
     throw new Error("Check requires exactly one approved user:seller pair.");
   }
   const [userId, sellerId] = bindings[0].trim().split(":");
   const { account } = await target(db, { userId, sellerId, accountId: "new" }, true);
+  return { userId, sellerId, account };
+}
+
+export async function checkSetup(db, report) {
+  const { account } = await configuredSeller(db);
   if (account) {
     report(account.connection?.status === "CONNECTED" ? "Existing connection. Run test." : "Use existing account ID for import.");
   } else {
@@ -172,6 +177,13 @@ async function rotateKey(db, prompt, report) {
 
 export async function run(db, mode, ids, prompt, report, verify = probe) {
   getEncryptionKey();
+  const initialImport = mode === "import-existing";
+  if (initialImport || mode === "test-existing") {
+    const { userId, sellerId, account } = await configuredSeller(db);
+    if (!account || account.id === "new") throw new Error("No matching existing seller account.");
+    ids = { userId, sellerId, accountId: account.id };
+    mode = initialImport ? "import" : "test";
+  }
   if (["audit", "import", "rotate-key", "check"].includes(mode)) {
     const counts = await audit(db);
     if (mode === "audit") {
@@ -191,6 +203,7 @@ export async function run(db, mode, ids, prompt, report, verify = probe) {
   const { userId, sellerId } = ids;
   const before = await target(db, ids);
   const old = before.account?.connection;
+  if (initialImport && old) throw new Error("Connection already exists. Use test-existing or review before reauthorization.");
   if (mode === "test") {
     if (old?.status !== "CONNECTED" || before.account.connectionStatus !== "CONNECTED" ||
         !old.encryptedRefreshToken) throw new Error("No active connection.");

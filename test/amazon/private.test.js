@@ -23,7 +23,13 @@ function fixture() {
   const db = {
     user: { findFirst: async () => ({ id: ids.userId }) },
     marketplace: { findUnique: async () => ({ id: "amz", isActive: true }) },
-    marketplaceAccount: { findMany: async () => [account], update: write, create: write },
+    marketplaceAccount: {
+      // Prisma omits scalar fields that were not requested in select.
+      findMany: async ({ select }) => [Object.fromEntries(
+        Object.entries(account).filter(([field]) => select[field])
+      )],
+      update: write, create: write,
+    },
     marketplaceConnection: { findMany: async () => [], create: write, update: write },
     amazonSellerMarketplace: { upsert: write }, amazonSyncLog: { create: write },
     $transaction: async (fn, opts) => {
@@ -33,6 +39,27 @@ function fixture() {
   };
   return { account, db, writes };
 }
+
+test("existing seller shortcuts only initialize an exact match and test without writing", async () => {
+  const { db, writes, account } = fixture();
+  db.marketplaceAccount.create = assert.fail;
+  await run(db, "import-existing", {}, async () => secret, noop, async (value, seller, full) => {
+    assert.ok(value === secret && seller === ids.sellerId && !full);
+    return entries;
+  });
+  assert.equal(writes[0].where.id, account.id);
+  account.connection = writes[1].data;
+  const count = writes.length;
+  await assert.rejects(run(db, "import-existing", {}, assert.fail, noop, assert.fail), /already exists/);
+  await run(db, "test-existing", {}, assert.fail, noop, async (value, seller, full) => {
+    assert.ok(value === secret && seller === ids.sellerId && full);
+  });
+  account.connectionStatus = "NOT_CONNECTED";
+  await assert.rejects(run(db, "test-existing", {}, assert.fail, noop, assert.fail), /No active connection/);
+  db.marketplaceAccount.findMany = async () => [];
+  await assert.rejects(run(db, "import-existing", {}, assert.fail, noop, assert.fail), /No matching/);
+  assert.equal(writes.length, count);
+});
 
 test("AES authenticated roundtrip, no fallback, unreadable and legacy audit", async () => {
   const key = process.env.AMAZON_TOKEN_ENCRYPTION_KEY;

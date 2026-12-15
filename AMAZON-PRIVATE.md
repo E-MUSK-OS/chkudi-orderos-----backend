@@ -45,6 +45,10 @@ node scripts/amazon-private.js rotate-key
 
 ~~~sh
 node scripts/amazon-private.js audit
+# For a single approved binding and an existing account with no connection row
+node scripts/amazon-private.js import-existing
+node scripts/amazon-private.js test-existing
+# Alternatively, specify the identifiers explicitly
 node scripts/amazon-private.js import USER_ID ACCOUNT_ID SELLER_ID
 # Only for initial provisioning
 node scripts/amazon-private.js import USER_ID new SELLER_ID
