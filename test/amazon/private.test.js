@@ -146,8 +146,37 @@ test("sanitize upstream errors, nested secrets and webstore inputs", () => {
 });
 import axios from "axios";
 
-import { connectionAlert, getLwaAccessToken } from "../../src/modules/amazon/client/spApiClient.js";
+import { connectionAlert, executeSpApiRequest, getLwaAccessToken } from "../../src/modules/amazon/client/spApiClient.js";
 import { disconnectAmazonAccount } from "../../src/modules/amazon/auth/amazonAuth.service.js";
+
+test("SP-API sends bodyless Orders GETs and preserves JSON POST data after Axios transforms", async t => {
+  const db = { marketplaceConnection: { findUnique: async () => ({
+    marketplaceRegion: "EU", status: "CONNECTED", environment: "PRODUCTION", encryptedRefreshToken: encryptToken(secret),
+    marketplaceAccount: { userId: ids.userId, amazonSellerId: ids.sellerId, isActive: true, connectionStatus: "CONNECTED",
+      user: { isActive: true, isVerified: true }, marketplace: { marketplaceCode: "AMAZON", isActive: true } },
+  }) } };
+  t.mock.method(axios, "post", async () => ({ data: { access_token: "mock", expires_in: 3600 } }));
+  const sent = [];
+  const adapter = axios.defaults.adapter;
+  t.after(() => { axios.defaults.adapter = adapter; });
+  axios.defaults.adapter = async config => {
+    sent.push(config);
+    return { status: 200, data: {}, headers: {}, config };
+  };
+  const options = { marketplaceAccountId: "transport", path: "/orders/v0/orders", params: { MarketplaceIds: india } };
+  await executeSpApiRequest(options, db);
+  await executeSpApiRequest({ ...options, method: "get", data: null }, db);
+  await executeSpApiRequest({ ...options, method: "GET", data: {} }, db);
+  await executeSpApiRequest({ ...options, method: "POST", data: { example: true } }, db);
+  assert.equal(sent.length, 4);
+  for (const request of sent.slice(0, 3)) {
+    assert.equal(request.data, undefined);
+    assert.equal(request.headers.get("Content-Type"), undefined);
+    assert.equal(request.params.MarketplaceIds, india);
+  }
+  assert.equal(sent[3].headers.get("Content-Type"), "application/json");
+  assert.deepEqual(JSON.parse(sent[3].data), { example: true });
+});
 
 test("cached access is rechecked after rotation and disconnect", async t => {
   const c = { status: "CONNECTED", environment: "PRODUCTION", encryptedRefreshToken: encryptToken(secret),

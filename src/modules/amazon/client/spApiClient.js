@@ -154,16 +154,16 @@ export async function executeSpApiRequest({
   method = "GET",
   path,
   params = {},
-  data = null,
+  data,
   headers = {},
   region = null,
   maxRetries = 3,
   timeout = 30000,
-}) {
+}, db = prisma) {
   // Determine endpoint base URL
   let regionKey = region;
   if (!regionKey) {
-    const connection = await prisma.marketplaceConnection.findUnique({
+    const connection = await db.marketplaceConnection.findUnique({
       where: { marketplaceAccountId },
       select: { marketplaceRegion: true },
     });
@@ -180,13 +180,15 @@ export async function executeSpApiRequest({
     const correlationId = uuidv4();
 
     try {
-      const accessToken = await getLwaAccessToken(marketplaceAccountId);
+      const accessToken = await getLwaAccessToken(marketplaceAccountId, db);
 
+      // Axios serializes null as four bytes with JSON content type. CloudFront rejects GET bodies.
+      const hasBody = data != null && !["GET", "HEAD"].includes(method.toUpperCase());
       const requestHeaders = {
         "x-amz-access-token": accessToken,
         "x-amzn-requestid": correlationId,
         "User-Agent": "ChkudiOrderOS/1.0 (Language=JavaScript; Platform=NodeJS)",
-        "Content-Type": "application/json",
+        ...(hasBody ? { "Content-Type": "application/json" } : {}),
         ...headers,
       };
 
@@ -194,7 +196,7 @@ export async function executeSpApiRequest({
         method,
         url: fullUrl,
         params,
-        data,
+        ...(hasBody ? { data } : {}),
         headers: requestHeaders,
         timeout, maxRedirects: 0,
       });
