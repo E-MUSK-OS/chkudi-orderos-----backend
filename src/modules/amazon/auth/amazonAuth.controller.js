@@ -86,6 +86,7 @@ export async function getAmazonAuthStatusController(req, res, next) {
 
     return res.status(200).json({
       success: true,
+      workspaceId: userId,
       data: accounts,
     });
   } catch (error) {

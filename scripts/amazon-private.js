@@ -1,6 +1,6 @@
 import dotenv from "dotenv";
 import { PrismaClient } from "@prisma/client";
-import { run } from "./amazon-private-service.js";
+import { run, targetErrors } from "./amazon-private-service.js";
 
 dotenv.config({ quiet: true });
 const db = new PrismaClient({ log: [] });
@@ -44,6 +44,7 @@ try {
 } catch (error) {
   const status = error.response?.status ?? error.status;
   const safeMessages = [
+    ...Object.values(targetErrors),
     "Check requires exactly one approved user:seller pair.",
     "Check user ID, activation, verification and lock status.",
     "AMAZON marketplace missing or inactive.",

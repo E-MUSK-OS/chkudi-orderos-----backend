@@ -28,6 +28,15 @@ export async function audit(db) {
   return counts;
 }
 
+export const targetErrors = Object.freeze({
+  duplicate: "Multiple Amazon accounts match this seller. Review duplicates before import.",
+  owner: "Workspace mismatch. Verify the approved user ID against the marketplace account owner.",
+  inactive: "The Amazon marketplace account is inactive.",
+  seller: "The stored Amazon seller ID conflicts with the seller code. Verify both identifiers.",
+  casing: "Seller ID case mismatch. Use the exact uppercase Merchant Token.",
+  connection: "Existing connection has a different owner, environment, region, marketplace or provider.",
+});
+
 export async function target(db, { userId, sellerId, accountId }, inspect = false) {
   assertApproved(userId, sellerId);
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(accountId || "")) throw new Error("Invalid account.");
@@ -42,18 +51,31 @@ export async function target(db, { userId, sellerId, accountId }, inspect = fals
       { amazonSellerId: { equals: sellerId, mode: "insensitive" } },
       { sellerCode: { equals: sellerId, mode: "insensitive" } },
     ] },
-    include: { connection: true }, take: 2,
+    select: { id: true, userId: true, sellerCode: true, amazonSellerId: true, isActive: true,
+      updatedAt: true, connection: { select: {
+        id: true, userId: true, environment: true, marketplaceRegion: true, defaultMarketplaceId: true,
+        credentials: true, status: true, updatedAt: true, encryptedRefreshToken: !inspect,
+      } } },
+    take: 2,
   });
   if (accountId === "new" && !matches.length) return { marketplaceId: marketplace.id };
   const [account] = matches;
   const c = account?.connection;
-  if (matches.length !== 1 || (!inspect && account.id !== accountId) || account.userId !== userId ||
-      !account.isActive || (account.amazonSellerId || account.sellerCode) !== sellerId ||
-      (c && ((c.userId != null && c.userId !== userId) || c.environment !== "PRODUCTION" ||
+  if (matches.length > 1) throw new Error(targetErrors.duplicate);
+  if (!account || (!inspect && account.id !== accountId)) {
+    throw new Error("Ambiguous or ineligible Amazon account.");
+  }
+  if (account.userId !== userId) throw new Error(targetErrors.owner);
+  if (!account.isActive) throw new Error(targetErrors.inactive);
+  const storedSeller = account.amazonSellerId || account.sellerCode;
+  if (storedSeller !== sellerId) {
+    throw new Error(storedSeller.toUpperCase() === sellerId ? targetErrors.casing : targetErrors.seller);
+  }
+  if (c && ((c.userId != null && c.userId !== userId) || c.environment !== "PRODUCTION" ||
         ![null, "EU", "eu-west-1"].includes(c.marketplaceRegion) ||
         (c.defaultMarketplaceId && c.defaultMarketplaceId !== india) ||
-        c.credentials?.merchantId || c.credentials?.tenantKey))) {
-    throw new Error("Ambiguous or ineligible Amazon account.");
+        c.credentials?.merchantId || c.credentials?.tenantKey)) {
+    throw new Error(targetErrors.connection);
   }
   return { account, marketplaceId: marketplace.id };
 }

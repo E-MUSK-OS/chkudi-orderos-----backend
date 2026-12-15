@@ -227,3 +227,20 @@ test("setup check detects existing accounts without prompting, contacting Amazon
   assert.match(messages.at(-1), /before using new/);
   assert.equal(writes.length, 0);
 });
+
+test("check distinguishes seller conflicts without exposing IDs or modifying data", async () => {
+  const { db, account, writes } = fixture();
+  for (const [rows, reason] of [
+    [[account, account], /Multiple Amazon accounts/],
+    [[{ ...account, userId: "foreign-owner", isActive: false }], /Workspace mismatch/],
+    [[{ ...account, isActive: false }], /inactive/],
+    [[{ ...account, amazonSellerId: "OTHERSELLER" }], /conflicts/],
+    [[{ ...account, sellerCode: ids.sellerId.toLowerCase() }], /case mismatch/],
+    [[{ ...account, connection: { environment: "SANDBOX" } }], /Existing connection/],
+  ]) {
+    db.marketplaceAccount.findMany = async () => rows;
+    await assert.rejects(run(db, "check", {}, assert.fail, noop, assert.fail),
+      error => reason.test(error.message) && !/foreign-owner|OTHERSELLER|SELLER1/.test(error.message));
+  }
+  assert.equal(writes.length, 0);
+});
