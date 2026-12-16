@@ -94,6 +94,7 @@ model User {
   amazonOrders              AmazonOrder[]
   amazonMissingOrders       AmazonMissingOrder[]
   marketingSaasConnection   MarketingSaasConnection?
+  whatsappConnection        WhatsAppConnection?
   amazonProcessBatches      AmazonProcessBatch[]
   amazonSyncLogs            AmazonSyncLog[]
   amazonWebhookEvents       AmazonWebhookEvent[]
@@ -1052,6 +1053,7 @@ model AmazonOrder {
   sellerSku         String
   customer          String
   packingScanStatus String              @default("PENDING")
+  wrongPack         Boolean             @default(false)
   userId            String
   createdAt         DateTime            @default(now())
   updatedAt         DateTime            @updatedAt
@@ -1079,6 +1081,7 @@ model AmazonMissingOrder {
   sellerSku         String
   customer          String
   packingScanStatus String   @default("PENDING")
+  missingFrom       String   @default("Database")
   userId            String
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
@@ -1108,6 +1111,26 @@ model MarketingSaasConnection {
 
   @@index([userId])
   @@map("Marketing_Saas_Connections")
+}
+
+model WhatsAppConnection {
+  id             String   @id @default(cuid())
+  userId         String   @unique
+  waUserId       String
+  waEmail        String?
+  waPhone        String?
+  waUsername     String?
+  waFullName     String
+  waBusinessName String?
+  waRole         String   @default("USER")
+  waToken        String
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("WhatsApp_Connections")
 }
 
 model AmazonProcessBatch {

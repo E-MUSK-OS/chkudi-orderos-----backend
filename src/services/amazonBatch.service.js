@@ -11,6 +11,7 @@ import {
 } from "../repositories/amazonBatch.repository.js";
 import { getAmazonBatchDir, resolveBatchFilePath } from "../utils/amazonBatchNasPath.js";
 import { getIO } from "../socket/socket.js";
+import { deleteMarketingSaasBatchOrders } from "../routes/marketingSaas.routes.js";
 
 /**
  * Helper to construct public URL for a batch file
@@ -231,13 +232,34 @@ export const deleteExpiredBatchesService = async () => {
  */
 export const deleteAmazonBatchService = async (userId, batchId) => {
   const result = await deleteAmazonBatch(userId, batchId);
+
+  let saasDeletedCount = 0;
+  if (
+    (Array.isArray(result.saasOrderIds) && result.saasOrderIds.length > 0) ||
+    (Array.isArray(result.fallbackPairs) && result.fallbackPairs.length > 0)
+  ) {
+    try {
+      const saasRes = await deleteMarketingSaasBatchOrders(
+        userId,
+        result.saasOrderIds || [],
+        result.fallbackPairs || []
+      );
+      saasDeletedCount = saasRes?.deletedCount || 0;
+    } catch (saasErr) {
+      console.warn(
+        `Failed to delete batch ${batchId} orders from Marketing SaaS:`,
+        saasErr?.message || saasErr
+      );
+    }
+  }
+
   try {
     getIO().to(`user:${userId}`).emit("amazonBatchDeleted", { userId, batchId });
     console.log(`📡 [Socket] Emitted amazonBatchDeleted to user:${userId} (Batch: ${batchId})`);
   } catch (e) {
     console.warn("Failed to emit amazonBatchDeleted socket event:", e);
   }
-  return result;
+  return { ...result, saasDeletedCount };
 };
 
 /**

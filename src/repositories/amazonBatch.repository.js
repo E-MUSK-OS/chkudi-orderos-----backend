@@ -476,6 +476,70 @@ export const deleteAmazonBatch = async (userId, batchId) => {
     throw new Error("Batch not found or unauthorized");
   }
 
+  // 2. Collect orderIds from this batch and exclude any orderId still present in other batches of this user
+  const batchOrderIdsSet = new Set();
+  const collectOrderId = (val) => {
+    const clean = String(val || "").trim();
+    if (clean && clean.toUpperCase() !== "N/A" && clean !== "-") {
+      batchOrderIdsSet.add(clean);
+    }
+  };
+
+  if (Array.isArray(batch.summary?.saasOrderIds)) {
+    for (const id of batch.summary.saasOrderIds) {
+      collectOrderId(id);
+    }
+  }
+
+  const fallbackPairs = [];
+  const seenFallbackKeys = new Set();
+  if (Array.isArray(batch.results)) {
+    for (const item of batch.results) {
+      collectOrderId(item?.orderNumber || item?.orderId);
+      const cust = String(item?.customer || "").trim();
+      const sku = String(item?.sellerSku || "").trim();
+      if (cust && cust !== "N/A" && cust !== "-" && sku && sku !== "N/A" && sku !== "-") {
+        const key = `${cust.toUpperCase()}__${sku.toUpperCase()}`;
+        if (!seenFallbackKeys.has(key)) {
+          seenFallbackKeys.add(key);
+          fallbackPairs.push({ shipToName: cust, sku });
+        }
+      }
+    }
+  }
+
+  const batchPrintedOrders = await prisma.amazonOrder.findMany({
+    where: { userId, batchId: batch.id },
+    select: { orderId: true },
+  });
+  for (const ord of batchPrintedOrders) {
+    collectOrderId(ord?.orderId);
+  }
+
+  const remainingBatches = await prisma.amazonProcessBatch.findMany({
+    where: { userId, id: { not: batch.id } },
+    select: { results: true, summary: true },
+  });
+  const sharedOrderIds = new Set();
+  for (const other of remainingBatches) {
+    if (Array.isArray(other.summary?.saasOrderIds)) {
+      for (const id of other.summary.saasOrderIds) {
+        const clean = String(id || "").trim();
+        if (clean) sharedOrderIds.add(clean);
+      }
+    }
+    if (Array.isArray(other.results)) {
+      for (const item of other.results) {
+        const clean = String(item?.orderNumber || item?.orderId || "").trim();
+        if (clean) sharedOrderIds.add(clean);
+      }
+    }
+  }
+
+  const saasOrderIds = Array.from(batchOrderIdsSet).filter(
+    (id) => !sharedOrderIds.has(id)
+  );
+
   // 3. Delete associated printed Amazon Orders strictly belonging to this batch (restricted to this user)
   const deletedOrdersResult = await prisma.amazonOrder.deleteMany({
     where: {
@@ -510,6 +574,12 @@ export const deleteAmazonBatch = async (userId, batchId) => {
     where: { id: batch.id }, // id is unique, but we already verified ownership above
   });
 
-  return { success: true, deletedBatchId: batch.id, deletedOrdersCount: deletedOrdersResult?.count || 0 };
+  return {
+    success: true,
+    deletedBatchId: batch.id,
+    deletedOrdersCount: deletedOrdersResult?.count || 0,
+    saasOrderIds,
+    fallbackPairs,
+  };
 };
 

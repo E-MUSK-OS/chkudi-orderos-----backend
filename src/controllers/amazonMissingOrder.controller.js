@@ -31,6 +31,23 @@ export const getMissingOrdersController = async (req, res, next) => {
         orderBy: { createdAt: "desc" },
       });
 
+      if (orders.length > 0 && orders[0].missingFrom === undefined) {
+        try {
+          const ids = orders.map((o) => o.id);
+          const rows = await prisma.$queryRaw`
+            SELECT id, "missingFrom" FROM "Amazon_MissingOrders" WHERE id = ANY(${ids}::text[])
+          `;
+          const map = new Map(rows.map((r) => [r.id, r.missingFrom || "Database"]));
+          for (const o of orders) {
+            o.missingFrom = map.get(o.id) || "Database";
+          }
+        } catch {
+          for (const o of orders) {
+            o.missingFrom = o.missingFrom || "Database";
+          }
+        }
+      }
+
       return res.status(200).json({
         success: true,
         data: orders,
@@ -94,20 +111,15 @@ export const saveMissingOrdersController = async (req, res, next) => {
     const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
     const now = new Date();
 
-    // Load existing keys for this user to avoid inserting duplicate (orderId, awb) rows
-    const existingRows = prisma.amazonMissingOrder
-      ? await prisma.amazonMissingOrder.findMany({
-          where: { userId },
-          select: { orderId: true, awb: true },
-        })
-      : await prisma.$queryRaw`
-          SELECT "orderId", "awb" FROM "Amazon_MissingOrders" WHERE "userId" = ${userId}
-        `;
+    // Load existing keys for this user to avoid inserting duplicate (orderId, awb, missingFrom) rows
+    const existingRows = await prisma.$queryRaw`
+      SELECT "orderId", "awb", "missingFrom" FROM "Amazon_MissingOrders" WHERE "userId" = ${userId}
+    `;
 
     const existingKeys = new Set(
       existingRows.map(
         (r) =>
-          `${String(r.orderId || "").trim().toUpperCase()}__${String(r.awb || "").trim().toUpperCase()}`
+          `${String(r.orderId || "").trim().toUpperCase()}__${String(r.awb || "").trim().toUpperCase()}__${String(r.missingFrom || "Database").trim().toUpperCase()}`
       )
     );
 
@@ -115,7 +127,8 @@ export const saveMissingOrdersController = async (req, res, next) => {
     for (const item of orders) {
       const orderId = String(item.orderId || "-").trim();
       const awb = String(item.awb || "-").trim();
-      const key = `${orderId.toUpperCase()}__${awb.toUpperCase()}`;
+      const missingFrom = String(item.missingFrom || "Database").trim() || "Database";
+      const key = `${orderId.toUpperCase()}__${awb.toUpperCase()}__${missingFrom.toUpperCase()}`;
       if (existingKeys.has(key)) continue;
       existingKeys.add(key);
 
@@ -128,6 +141,7 @@ export const saveMissingOrdersController = async (req, res, next) => {
         sellerSku: String(item.sellerSku || "-").trim(),
         customer: String(item.customer || "-").trim(),
         packingScanStatus: String(item.packingScanStatus || "PENDING").trim(),
+        missingFrom,
         userId,
         createdAt: now,
         updatedAt: now,
@@ -137,20 +151,16 @@ export const saveMissingOrdersController = async (req, res, next) => {
     }
 
     if (toInsert.length > 0) {
-      if (prisma.amazonMissingOrder) {
-        await prisma.amazonMissingOrder.createMany({ data: toInsert });
-      } else {
-        for (const row of toInsert) {
-          await prisma.$executeRaw`
-            INSERT INTO "Amazon_MissingOrders" (
-              "id", "invoice", "orderId", "awb", "asin", "sellerSku", "customer",
-              "packingScanStatus", "userId", "createdAt", "updatedAt", "expiresAt", "batchId"
-            ) VALUES (
-              ${row.id}, ${row.invoice}, ${row.orderId}, ${row.awb}, ${row.asin}, ${row.sellerSku}, ${row.customer},
-              ${row.packingScanStatus}, ${row.userId}, ${row.createdAt}, ${row.updatedAt}, ${row.expiresAt}, ${row.batchId}
-            )
-          `;
-        }
+      for (const row of toInsert) {
+        await prisma.$executeRaw`
+          INSERT INTO "Amazon_MissingOrders" (
+            "id", "invoice", "orderId", "awb", "asin", "sellerSku", "customer",
+            "packingScanStatus", "missingFrom", "userId", "createdAt", "updatedAt", "expiresAt", "batchId"
+          ) VALUES (
+            ${row.id}, ${row.invoice}, ${row.orderId}, ${row.awb}, ${row.asin}, ${row.sellerSku}, ${row.customer},
+            ${row.packingScanStatus}, ${row.missingFrom}, ${row.userId}, ${row.createdAt}, ${row.updatedAt}, ${row.expiresAt}, ${row.batchId}
+          )
+        `;
       }
     }
 

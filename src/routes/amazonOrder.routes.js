@@ -7,6 +7,7 @@ import {
   getDashboardAnalyticsController,
   updatePackingScanStatusByAwbController,
   updatePackingScanStatusByIdController,
+  updateWrongPackController,
 } from "../controllers/amazonOrder.controller.js";
 import {
   getMissingOrdersController,
@@ -72,6 +73,9 @@ router.get("/missing-orders", getMissingOrdersController);
 router.post("/missing-orders", saveMissingOrdersController);
 router.delete("/missing-orders/:id", deleteMissingOrderController);
 router.delete("/missing-orders", clearMissingOrdersController);
+
+// Update wrongPack flag for an order
+router.patch("/wrong-pack", updateWrongPackController);
 
 // Update packing scan status by AWB / Tracking ID
 router.patch("/scan/:awb", updatePackingScanStatusByAwbController);

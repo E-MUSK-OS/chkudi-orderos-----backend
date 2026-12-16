@@ -277,4 +277,52 @@ router.use(async (req, res) => {
   return res.status(upstreamRes.status).send(upstreamRes.body);
 });
 
+export async function deleteMarketingSaasBatchOrders(userId, orderIds, fallbackPairs = []) {
+  const hasOrderIds = Array.isArray(orderIds) && orderIds.length > 0;
+  const hasFallbackPairs = Array.isArray(fallbackPairs) && fallbackPairs.length > 0;
+  if (!userId || (!hasOrderIds && !hasFallbackPairs)) {
+    return { skipped: true, deletedCount: 0 };
+  }
+
+  const connection = await getConnectionForUser(userId);
+  if (!connection?.saasToken) {
+    return { skipped: true, deletedCount: 0 };
+  }
+
+  const targetUrl = `${getTargetBaseUrl()}/orders/delete-batch-orders`;
+  const jsonBodyBuffer = Buffer.from(
+    JSON.stringify({ orderIds: orderIds || [], fallbackPairs: fallbackPairs || [] }),
+    "utf8"
+  );
+
+  const upstreamRes = await forwardToMarketingSaas(
+    { method: "POST" },
+    targetUrl,
+    {
+      accept: "application/json",
+      "content-type": "application/json",
+      authorization: `Bearer ${connection.saasToken}`,
+    },
+    jsonBodyBuffer
+  );
+
+  let parsed = null;
+  try {
+    parsed = JSON.parse(upstreamRes.body.toString("utf8"));
+  } catch {
+    parsed = null;
+  }
+
+  if (upstreamRes.status < 200 || upstreamRes.status >= 300) {
+    throw new Error(
+      parsed?.message || `Marketing SaaS delete-batch-orders failed (${upstreamRes.status})`
+    );
+  }
+
+  return {
+    skipped: false,
+    deletedCount: Number(parsed?.data?.deletedCount || 0),
+  };
+}
+
 export default router;

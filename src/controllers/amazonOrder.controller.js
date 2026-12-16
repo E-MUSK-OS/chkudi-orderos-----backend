@@ -2,6 +2,7 @@ import {
   savePrintedOrdersService,
   getAmazonOrdersService,
   updatePackingScanStatusService,
+  updateWrongPackService,
   getDailySummaryService,
   getDashboardAnalyticsService,
 } from "../services/amazonOrder.service.js";
@@ -174,6 +175,48 @@ export const getDashboardAnalyticsController = async (req, res, next) => {
     res.status(200).json({
       success: true,
       data: analytics,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Update wrongPack flag for an Amazon order
+ * PATCH /api/v1/amazon-orders/wrong-pack
+ */
+export const updateWrongPackController = async (req, res, next) => {
+  try {
+    const userId = req.user.id;
+    const { id, orderId, awb, wrongPack, batchId } = req.body || {};
+
+    if (typeof wrongPack !== "boolean") {
+      return res.status(400).json({
+        success: false,
+        message: "wrongPack boolean is required",
+      });
+    }
+
+    if (!id && !orderId && !awb) {
+      return res.status(400).json({
+        success: false,
+        message: "At least one identifier (id, orderId, or awb) is required",
+      });
+    }
+
+    const data = await updateWrongPackService({
+      userId,
+      id,
+      orderId,
+      awb,
+      wrongPack,
+      batchId,
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Wrong pack status updated successfully.",
+      data,
     });
   } catch (error) {
     next(error);

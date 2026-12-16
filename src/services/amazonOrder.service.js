@@ -3,6 +3,7 @@ import {
   getAmazonOrders,
   updatePackingScanStatusByAwb,
   updatePackingScanStatusById,
+  updateAmazonOrderWrongPack,
   deleteExpiredAmazonOrders,
 } from "../repositories/amazonOrder.repository.js";
 import { updateBatchPrintedOrders } from "../repositories/amazonBatch.repository.js";
@@ -148,6 +149,39 @@ export const updatePackingScanStatusService = async ({
   }
 
   return updated;
+};
+
+export const updateWrongPackService = async ({
+  userId,
+  id,
+  orderId,
+  awb,
+  wrongPack,
+  batchId,
+}) => {
+  const result = await updateAmazonOrderWrongPack({
+    userId,
+    id,
+    orderId,
+    awb,
+    wrongPack,
+    batchId,
+  });
+
+  try {
+    getIO().emit("amazonWrongPackUpdated", {
+      userId,
+      id: result.id,
+      orderId: result.orderId,
+      awb: result.awb,
+      wrongPack: result.wrongPack,
+      batchId: result.batchId,
+    });
+  } catch (e) {
+    console.warn("Failed to emit amazonWrongPackUpdated socket event:", e);
+  }
+
+  return result;
 };
 
 export const deleteExpiredOrdersService = async () => {

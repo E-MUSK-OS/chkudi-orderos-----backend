@@ -217,6 +217,11 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
         });
         results.push(updated);
 
+        if (typeof item.wrongPack === "boolean") {
+          await prisma.$executeRaw`UPDATE amazon_orders SET "wrongPack" = ${item.wrongPack} WHERE id = ${updated.id}`;
+          updated.wrongPack = item.wrongPack;
+        }
+
         // Update preloaded cache in memory
         const cacheIdx = preloadedOrders.findIndex((o) => o.id === updated.id);
         if (cacheIdx >= 0) {
@@ -244,6 +249,10 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
             },
           });
           results.push(created);
+          if (typeof item.wrongPack === "boolean") {
+            await prisma.$executeRaw`UPDATE amazon_orders SET "wrongPack" = ${item.wrongPack} WHERE id = ${created.id}`;
+            created.wrongPack = item.wrongPack;
+          }
           preloadedOrders.push(created);
         } catch (createErr) {
           // Issue #5: Handle P2002 unique constraint collision gracefully (race condition fallback)
@@ -374,6 +383,25 @@ export const getAmazonOrders = async ({
     }),
   ]);
 
+  if (orders.length > 0 && orders[0].wrongPack === undefined) {
+    try {
+      const ids = orders.map((o) => o.id);
+      const wrongPackRows = await prisma.$queryRaw`
+        SELECT id, "wrongPack" FROM amazon_orders WHERE id = ANY(${ids}::text[])
+      `;
+      const wrongPackMap = new Map(
+        wrongPackRows.map((r) => [r.id, Boolean(r.wrongPack)])
+      );
+      for (const o of orders) {
+        o.wrongPack = wrongPackMap.get(o.id) ?? false;
+      }
+    } catch (e) {
+      for (const o of orders) {
+        o.wrongPack = Boolean(o.wrongPack);
+      }
+    }
+  }
+
   return {
     orders,
     total,
@@ -454,13 +482,26 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
     return { alreadyScanned: true, order };
   }
 
-  return prisma.amazonOrder.update({
+  const updated = await prisma.amazonOrder.update({
     where: { id: order.id },
     data: {
       packingScanStatus: status,
       updatedAt: getIstDate(new Date()),
     },
   });
+
+  if (updated.wrongPack === undefined) {
+    try {
+      const rows = await prisma.$queryRaw`
+        SELECT "wrongPack" FROM amazon_orders WHERE id = ${updated.id}
+      `;
+      updated.wrongPack = Boolean(rows?.[0]?.wrongPack);
+    } catch (e) {
+      updated.wrongPack = false;
+    }
+  }
+
+  return updated;
 };
 
 /**
@@ -477,6 +518,103 @@ export const updatePackingScanStatusById = async (userId, id, status = "SCANNED"
     where: { id },
     data: { packingScanStatus: status },
   });
+};
+
+/**
+ * Update wrongPack flag for an Amazon order (and optionally in its batch results JSON)
+ */
+export const updateAmazonOrderWrongPack = async ({
+  userId,
+  id,
+  orderId,
+  awb,
+  wrongPack,
+  batchId,
+}) => {
+  const nextWrongPack = Boolean(wrongPack);
+  const istNow = getIstDate(new Date());
+  const cleanOrderId = orderId ? String(orderId).trim() : "";
+  const cleanAwb = awb ? String(awb).trim() : "";
+
+  let updatedCount = 0;
+
+  if (id) {
+    updatedCount = await prisma.$executeRaw`
+      UPDATE amazon_orders
+      SET "wrongPack" = ${nextWrongPack}, "updatedAt" = ${istNow}
+      WHERE id = ${String(id)} AND "userId" = ${userId}
+    `;
+  }
+
+  if (updatedCount === 0 && (cleanOrderId || cleanAwb)) {
+    if (cleanOrderId && cleanOrderId !== "N/A" && cleanAwb && cleanAwb !== "N/A") {
+      updatedCount = await prisma.$executeRaw`
+        UPDATE amazon_orders
+        SET "wrongPack" = ${nextWrongPack}, "updatedAt" = ${istNow}
+        WHERE "userId" = ${userId}
+          AND (
+            LOWER(TRIM("orderId")) = LOWER(${cleanOrderId})
+            OR LOWER(TRIM(awb)) = LOWER(${cleanAwb})
+          )
+      `;
+    } else if (cleanOrderId && cleanOrderId !== "N/A") {
+      updatedCount = await prisma.$executeRaw`
+        UPDATE amazon_orders
+        SET "wrongPack" = ${nextWrongPack}, "updatedAt" = ${istNow}
+        WHERE "userId" = ${userId}
+          AND LOWER(TRIM("orderId")) = LOWER(${cleanOrderId})
+      `;
+    } else if (cleanAwb && cleanAwb !== "N/A") {
+      updatedCount = await prisma.$executeRaw`
+        UPDATE amazon_orders
+        SET "wrongPack" = ${nextWrongPack}, "updatedAt" = ${istNow}
+        WHERE "userId" = ${userId}
+          AND LOWER(TRIM(awb)) = LOWER(${cleanAwb})
+      `;
+    }
+  }
+
+  if (batchId) {
+    try {
+      const batch = await prisma.amazonProcessBatch.findFirst({
+        where: { id: String(batchId), userId },
+        select: { id: true, results: true },
+      });
+      if (batch && Array.isArray(batch.results)) {
+        let modified = false;
+        const nextResults = batch.results.map((item) => {
+          const itemOrderId = String(item?.orderId || "").trim().toLowerCase();
+          const itemAwb = String(item?.awb || "").trim().toLowerCase();
+          const matchesOrder =
+            (cleanOrderId && cleanOrderId !== "N/A" && itemOrderId === cleanOrderId.toLowerCase()) ||
+            (cleanAwb && cleanAwb !== "N/A" && itemAwb === cleanAwb.toLowerCase());
+          if (matchesOrder) {
+            modified = true;
+            return { ...item, wrongPack: nextWrongPack };
+          }
+          return item;
+        });
+
+        if (modified) {
+          await prisma.amazonProcessBatch.update({
+            where: { id: batch.id },
+            data: { results: nextResults },
+          });
+        }
+      }
+    } catch (batchErr) {
+      console.warn("Failed to sync wrongPack to AmazonProcessBatch results:", batchErr);
+    }
+  }
+
+  return {
+    id: id || null,
+    orderId: cleanOrderId || null,
+    awb: cleanAwb || null,
+    wrongPack: nextWrongPack,
+    batchId: batchId || null,
+    updatedCount,
+  };
 };
 
 /**
