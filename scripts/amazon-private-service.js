@@ -9,7 +9,7 @@ const india = MARKETPLACE_IDS.IN.id;
 
 export async function audit(db) {
   const rows = await db.marketplaceConnection.findMany({
-    where: { marketplaceAccount: { marketplace: { marketplaceCode: "AMAZON" } } },
+    where: { marketplaceAccount: { marketplace: { marketplaceCode: { in: ["AMAZON", "AMAZON_VENDOR"] } } } },
     select: { encryptedRefreshToken: true, credentials: true, tokenMetadata: true, status: true },
   });
   const counts = { connections: rows.length, readable: 0, unreadable: 0, legacy: 0, missing: 0 };
@@ -157,7 +157,7 @@ async function rotateKey(db, prompt, report) {
     const counts = await audit(tx);
     if (counts.legacy || counts.missing || counts.unreadable) throw new Error("Audit failed.");
     const rows = await tx.marketplaceConnection.findMany({
-      where: { marketplaceAccount: { marketplace: { marketplaceCode: "AMAZON" } }, encryptedRefreshToken: { not: null } },
+      where: { marketplaceAccount: { marketplace: { marketplaceCode: { in: ["AMAZON", "AMAZON_VENDOR"] } } }, encryptedRefreshToken: { not: null } },
       select: { id: true, updatedAt: true, encryptedRefreshToken: true },
     });
     if (rows.length !== counts.readable) throw new Error("Unexpected token count.");

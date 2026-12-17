@@ -110,7 +110,7 @@ export async function disconnectAmazonAccountController(req, res, next) {
       });
     }
 
-    const result = await disconnectAmazonAccount(userId, marketplaceAccountId);
+    const result = await disconnectAmazonAccount(userId, marketplaceAccountId, undefined, req.actualUserId === userId);
     return res.status(200).json(result);
   } catch (error) {
     next(error);

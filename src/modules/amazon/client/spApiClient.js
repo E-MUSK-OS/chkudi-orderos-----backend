@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { LWA_TOKEN_URL, SP_API_REGIONS } from "../common/constants.js";
 import { createHash } from "node:crypto";
 import { assertApproved } from "../auth/privatePolicy.js";
+import { publicConfig, readPublicToken } from "../auth/publicPolicy.js";
 import { decryptToken, getEncryptionKey } from "../common/crypto.js";
 import { amazonLogger } from "../common/logger.js";
 import prisma from "../../../config/prisma.js";
@@ -26,8 +27,12 @@ class AmazonConnectionError extends Error {
 }
 
 // Only expose known diagnostics. Historical errors may contain internal details.
-export function connectionAlert(lastError) {
+export function connectionAlert(lastError, approvedOnThisServer) {
+  if (approvedOnThisServer === false) return connectionMessages.seller;
   if (!lastError) return null;
+  if (approvedOnThisServer && lastError.endsWith(connectionMessages.seller)) {
+    return "This API server approves the seller. A previous sync was blocked. Check the sync worker configuration and retry.";
+  }
   return Object.values(connectionMessages).find(message => lastError.endsWith(message))
     || "Amazon connection error";
 }
@@ -64,15 +69,20 @@ export async function getLwaAccessToken(marketplaceAccountId, db = prisma) {
     clearAmazonToken(marketplaceAccountId);
     throw new AmazonConnectionError("inactive");
   }
+  const oauth = connection.tokenMetadata?.source === "PUBLIC_OAUTH";
+  const config = oauth ? publicConfig("SELLER") : undefined;
   try {
-    assertApproved(account.userId, account.amazonSellerId || account.sellerCode);
+    if (oauth) {
+      if (!config || connection.userId !== account.userId) throw Error();
+    } else assertApproved(account.userId, account.amazonSellerId || account.sellerCode);
   } catch {
     clearAmazonToken(marketplaceAccountId);
     throw new AmazonConnectionError("seller");
   }
   let fingerprint;
   try {
-    fingerprint = createHash("sha256").update(getEncryptionKey()).update(connection.encryptedRefreshToken).digest("hex");
+    fingerprint = createHash("sha256").update(getEncryptionKey()).update(connection.encryptedRefreshToken)
+      .update(JSON.stringify([config?.appId, config?.clientId, account.userId, account.sellerCode])).digest("hex");
   } catch {
     clearAmazonToken(marketplaceAccountId);
     throw new AmazonConnectionError("key");
@@ -81,14 +91,14 @@ export async function getLwaAccessToken(marketplaceAccountId, db = prisma) {
   if (cached?.fingerprint === fingerprint && cached.expiresAt > Date.now() + 300000) return cached.accessToken;
   let refreshToken;
   try {
-    refreshToken = decryptToken(connection.encryptedRefreshToken);
+    refreshToken = oauth ? readPublicToken(config, account, connection) : decryptToken(connection.encryptedRefreshToken);
   } catch {
     clearAmazonToken(marketplaceAccountId);
     throw new AmazonConnectionError("key");
   }
   let token;
   try {
-    token = await exchangeRefreshToken(refreshToken);
+    token = await exchangeRefreshToken(refreshToken, config);
   } catch (error) {
     clearAmazonToken(marketplaceAccountId);
     if (error.revoked) {
@@ -109,10 +119,10 @@ export async function getLwaAccessToken(marketplaceAccountId, db = prisma) {
   return token.accessToken;
 }
 
-export async function exchangeRefreshToken(rawRefreshToken) {
+export async function exchangeRefreshToken(rawRefreshToken, config) {
   const now = Date.now();
-  const clientId = process.env.AMAZON_LWA_CLIENT_ID;
-  const clientSecret = process.env.AMAZON_LWA_CLIENT_SECRET;
+  const clientId = config?.clientId ?? process.env.AMAZON_LWA_CLIENT_ID;
+  const clientSecret = config?.clientSecret ?? process.env.AMAZON_LWA_CLIENT_SECRET;
 
   if (!clientId || !clientSecret) {
     throw new AmazonConnectionError("lwa");

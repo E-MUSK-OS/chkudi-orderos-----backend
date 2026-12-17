@@ -148,6 +148,18 @@ import axios from "axios";
 
 import { connectionAlert, executeSpApiRequest, getLwaAccessToken } from "../../src/modules/amazon/client/spApiClient.js";
 import { disconnectAmazonAccount } from "../../src/modules/amazon/auth/amazonAuth.service.js";
+import { isSellerApproved, assertApproved } from "../../src/modules/amazon/auth/privatePolicy.js";
+
+test("status distinguishes a past sync denial from the API process's current approval", () => {
+  assert.equal(isSellerApproved(ids.userId, ids.sellerId), true);
+  assert.equal(isSellerApproved("other", ids.sellerId), false);
+  assert.throws(() => assertApproved("other", ids.sellerId));
+  const denied = connectionAlert(null, false);
+  assert.match(denied, /not approved/);
+  assert.match(connectionAlert("Order Sync Error: " + denied, true), /previous sync/);
+  assert.equal(connectionAlert(null, true), null);
+  assert.equal(connectionAlert(secret, true), "Amazon connection error");
+});
 
 test("SP-API sends bodyless Orders GETs and preserves JSON POST data after Axios transforms", async t => {
   const db = { marketplaceConnection: { findUnique: async () => ({

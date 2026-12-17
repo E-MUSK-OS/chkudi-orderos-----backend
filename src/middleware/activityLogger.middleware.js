@@ -150,6 +150,9 @@ const RAW_SQL_ROUTES = [
 ];
 
 const SKIP_EXACT_OR_PREFIX_PATHS = [
+  // OAuth codes, state and browser verifiers must stay out of generic request logs.
+  "/amazon/connect/start",
+  "/amazon/connect/complete",
   "/health",
   "/user-history",
   "/operator-auth/heartbeat",

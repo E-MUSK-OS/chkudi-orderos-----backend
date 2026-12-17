@@ -1,4 +1,6 @@
 import { clearAmazonToken, connectionAlert } from "../client/spApiClient.js";
+import { isSellerApproved } from "./privatePolicy.js";
+import { publicConfig } from "./publicPolicy.js";
 import axios from "axios";
 import prisma from "../../../config/prisma.js";
 import { LWA_TOKEN_URL, SP_API_REGIONS, MARKETPLACE_IDS } from "../common/constants.js";
@@ -312,20 +314,22 @@ export async function saveParticipations(db, marketplaceAccountId, participation
 /**
  * Disconnects an Amazon Seller Account.
  */
-export async function disconnectAmazonAccount(userId, marketplaceAccountId, client = prisma) {
+export async function disconnectAmazonAccount(userId, marketplaceAccountId, client = prisma, owner = false, kind = "SELLER") {
   if (!userId || typeof marketplaceAccountId !== "string") throw new Error("Invalid account.");
   await client.$transaction(async (db) => {
     const account = await db.marketplaceAccount.findFirst({
-      where: { id: marketplaceAccountId, userId, marketplace: { marketplaceCode: "AMAZON" } },
+      where: { id: marketplaceAccountId, userId, marketplace: { marketplaceCode: kind === "VENDOR" ? "AMAZON_VENDOR" : "AMAZON" } },
       include: { connection: true },
     });
     if (!account || (account.connection?.userId != null && account.connection.userId !== userId)) {
       throw new Error("Amazon account unavailable.");
     }
+    const oauth = account.connection?.tokenMetadata?.source === "PUBLIC_OAUTH";
+    if (oauth && !owner) throw Error("Workspace owner required.");
     if (account.connection) await db.marketplaceConnection.update({
       where: { id: account.connection.id },
       data: {
-        encryptedRefreshToken: null, credentials: {}, tokenMetadata: {}, grantedPermissions: [],
+        encryptedRefreshToken: null, credentials: {}, tokenMetadata: oauth ? account.connection.tokenMetadata : {}, grantedPermissions: [],
         authorizedAt: null, status: "NOT_CONNECTED", lastError: null,
       },
     });
@@ -338,7 +342,7 @@ export async function disconnectAmazonAccount(userId, marketplaceAccountId, clie
     } });
   }, { isolationLevel: "Serializable" });
   clearAmazonToken(marketplaceAccountId);
-  return { success: true, message: "Amazon Seller Account disconnected successfully." };
+  return { success: true, message: "Amazon account disconnected successfully." };
 }
 
 /**
@@ -371,42 +375,48 @@ export async function getAmazonAccountsStatus(userId) {
     orderBy: { createdAt: "desc" },
   });
 
-  return accounts.map((acc) => ({
-    id: acc.id,
-    sellerName: acc.sellerName,
-    sellerCode: acc.sellerCode,
-    amazonSellerId: acc.amazonSellerId || acc.sellerCode,
-    displayName: acc.displayName || acc.sellerName,
-    isActive: acc.isActive,
-    connectionStatus: acc.connectionStatus,
-    createdAt: acc.createdAt,
-    updatedAt: acc.updatedAt,
-    connection: acc.connection
-      ? {
-          status: acc.connection.status,
-          marketplaceRegion: acc.connection.marketplaceRegion,
-          defaultMarketplaceId: acc.connection.defaultMarketplaceId,
-          authorizedAt: acc.connection.authorizedAt,
-          lastConnectedAt: acc.connection.lastConnectedAt,
-          lastSyncAt: acc.connection.lastSyncAt,
-          lastOrderSyncAt: acc.connection.lastOrderSyncAt,
-          lastInventorySyncAt: acc.connection.lastInventorySyncAt,
-          lastProductSyncAt: acc.connection.lastProductSyncAt,
-          lastError: connectionAlert(acc.connection.lastError),
-          hasRefreshToken: Boolean(acc.connection.encryptedRefreshToken),
-        }
-      : null,
-    marketplaces: acc.sellerMarketplaces.map((m) => ({
-      marketplaceId: m.marketplaceId,
-      countryCode: m.countryCode,
-      name: m.name,
-      currency: m.currency,
-      domainName: m.domainName,
-      isParticipating: m.isParticipating,
-    })),
-    stats: {
-      totalOrders: acc._count.orders,
-      totalSyncLogs: acc._count.syncLogs,
-    },
-  }));
+  return accounts.map((acc) => {
+    const approvedOnThisServer = acc.connection?.tokenMetadata?.source === "PUBLIC_OAUTH"
+      ? !!publicConfig("SELLER") : isSellerApproved(acc.userId, acc.amazonSellerId || acc.sellerCode);
+    return {
+      id: acc.id,
+      sellerName: acc.sellerName,
+      sellerCode: acc.sellerCode,
+      amazonSellerId: acc.amazonSellerId || acc.sellerCode,
+      displayName: acc.displayName || acc.sellerName,
+      isActive: acc.isActive,
+      connectionStatus: acc.connectionStatus,
+      createdAt: acc.createdAt,
+      updatedAt: acc.updatedAt,
+      connection: acc.connection
+        ? {
+            status: acc.connection.status,
+            publicOAuth: acc.connection.tokenMetadata?.source === "PUBLIC_OAUTH",
+            marketplaceRegion: acc.connection.marketplaceRegion,
+            defaultMarketplaceId: acc.connection.defaultMarketplaceId,
+            authorizedAt: acc.connection.authorizedAt,
+            lastConnectedAt: acc.connection.lastConnectedAt,
+            lastSyncAt: acc.connection.lastSyncAt,
+            lastOrderSyncAt: acc.connection.lastOrderSyncAt,
+            lastInventorySyncAt: acc.connection.lastInventorySyncAt,
+            lastProductSyncAt: acc.connection.lastProductSyncAt,
+            approvedOnThisServer,
+            lastError: connectionAlert(acc.connection.lastError, approvedOnThisServer),
+            hasRefreshToken: Boolean(acc.connection.encryptedRefreshToken),
+          }
+        : null,
+      marketplaces: acc.sellerMarketplaces.map((m) => ({
+        marketplaceId: m.marketplaceId,
+        countryCode: m.countryCode,
+        name: m.name,
+        currency: m.currency,
+        domainName: m.domainName,
+        isParticipating: m.isParticipating,
+      })),
+      stats: {
+        totalOrders: acc._count.orders,
+        totalSyncLogs: acc._count.syncLogs,
+      },
+    };
+  });
 }
