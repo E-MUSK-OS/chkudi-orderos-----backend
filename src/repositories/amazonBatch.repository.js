@@ -80,8 +80,9 @@ export const createAmazonProcessBatch = async ({
 /**
  * Get Amazon batches history for the last 7 days (active until 6:00 PM on 7th day)
  */
-export const getAmazonProcessBatchesHistory = async (userId, days = 7) => {
+export const getAmazonProcessBatchesHistory = async (userId, days = 7, options = {}) => {
   const istNow = getIstDate(new Date());
+  const includeResults = Boolean(options?.includeResults);
 
   const batches = await prisma.amazonProcessBatch.findMany({
     where: {
@@ -99,6 +100,7 @@ export const getAmazonProcessBatchesHistory = async (userId, days = 7) => {
       pdfFileName: true,
       zplFileName: true,
       summary: true,
+      ...(includeResults ? { results: true } : {}),
       combinedPdfUrl: true,
       zplPdfUrl: true,
       originalPdfUrl: true,
@@ -137,6 +139,21 @@ export const getAmazonProcessBatchesHistory = async (userId, days = 7) => {
         b.summary.printedOrderIds = [];
         b.summary.printedAwbs = [];
       }
+    }
+
+    if (includeResults && Array.isArray(b.results)) {
+      b.results = b.results.map((item) => ({
+        orderNumber: item?.orderNumber,
+        awb: item?.awb,
+        asin: item?.asin,
+        sellerSku: item?.sellerSku,
+        pdfInvoice: item?.pdfInvoice,
+        zplInvoice: item?.zplInvoice,
+        customer: item?.customer,
+        items: Array.isArray(item?.items)
+          ? item.items.map((it) => ({ asin: it?.asin, sku: it?.sku }))
+          : undefined,
+      }));
     }
   });
 

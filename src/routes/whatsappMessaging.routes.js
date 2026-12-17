@@ -2,14 +2,19 @@ import crypto from "crypto";
 import http from "http";
 import https from "https";
 import { Router } from "express";
+import * as XLSX from "xlsx";
 import prisma from "../config/prisma.js";
 import { verifyAccessToken } from "../utils/jwt.js";
+import { getIO } from "../socket/socket.js";
 
 const router = Router();
 
 const COOKIE_NAME = "wa_token";
 const COOKIE_PATH = "/api/v1/whatsapp-messaging";
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+const httpKeepAliveAgent = new http.Agent({ keepAlive: true });
+const httpsKeepAliveAgent = new https.Agent({ keepAlive: true });
 
 function getTargetBaseUrl() {
   return (
@@ -132,13 +137,15 @@ async function deleteConnectionForUser(userId) {
 function forwardToWhatsApp(req, targetUrl, headers, bodyBuffer) {
   return new Promise((resolve, reject) => {
     const urlObj = new URL(targetUrl);
-    const transport = urlObj.protocol === "https:" ? https : http;
+    const isHttps = urlObj.protocol === "https:";
+    const transport = isHttps ? https : http;
 
     const options = {
       hostname: urlObj.hostname,
-      port: urlObj.port || (urlObj.protocol === "https:" ? 443 : 80),
+      port: urlObj.port || (isHttps ? 443 : 80),
       path: `${urlObj.pathname}${urlObj.search}`,
       method: req.method,
+      agent: isHttps ? httpsKeepAliveAgent : httpKeepAliveAgent,
       headers: {
         ...headers,
         host: urlObj.host,
@@ -170,6 +177,294 @@ function forwardToWhatsApp(req, targetUrl, headers, bodyBuffer) {
     }
   });
 }
+
+function requestWhatsAppApi(method, targetUrl, headers, bodyBuffer) {
+  return new Promise((resolve, reject) => {
+    const urlObj = new URL(targetUrl);
+    const isHttps = urlObj.protocol === "https:";
+    const transport = isHttps ? https : http;
+
+    const options = {
+      hostname: urlObj.hostname,
+      port: urlObj.port || (isHttps ? 443 : 80),
+      path: `${urlObj.pathname}${urlObj.search}`,
+      method,
+      agent: isHttps ? httpsKeepAliveAgent : httpKeepAliveAgent,
+      headers: {
+        ...headers,
+        host: urlObj.host,
+        ...(bodyBuffer !== undefined
+          ? { "content-length": String(bodyBuffer.length) }
+          : {}),
+      },
+    };
+
+    const apiReq = transport.request(options, (apiRes) => {
+      const chunks = [];
+      apiRes.on("data", (chunk) => chunks.push(chunk));
+      apiRes.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        let parsed = null;
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          parsed = null;
+        }
+        resolve({
+          status: apiRes.statusCode || 500,
+          ok: (apiRes.statusCode || 500) >= 200 && (apiRes.statusCode || 500) < 300,
+          data: parsed,
+          raw,
+        });
+      });
+    });
+
+    apiReq.on("error", reject);
+    if (bodyBuffer !== undefined) {
+      apiReq.write(bodyBuffer);
+    }
+    apiReq.end();
+  });
+}
+
+function buildMultipartFormBody(fields, file) {
+  const boundary = `----OrderOSBoundary${crypto.randomBytes(12).toString("hex")}`;
+  const parts = [];
+
+  for (const [key, value] of Object.entries(fields || {})) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${String(
+          value ?? ""
+        )}\r\n`,
+        "utf8"
+      )
+    );
+  }
+
+  if (file) {
+    parts.push(
+      Buffer.from(
+        `--${boundary}\r\nContent-Disposition: form-data; name="${file.fieldName}"; filename="${file.filename}"\r\nContent-Type: ${file.contentType}\r\n\r\n`,
+        "utf8"
+      )
+    );
+    parts.push(file.buffer);
+    parts.push(Buffer.from("\r\n", "utf8"));
+  }
+
+  parts.push(Buffer.from(`--${boundary}--\r\n`, "utf8"));
+  return {
+    contentType: `multipart/form-data; boundary=${boundary}`,
+    body: Buffer.concat(parts),
+  };
+}
+
+function emitWhatsAppCampaignEvent(userId, eventName, payload) {
+  if (!userId) return;
+  try {
+    getIO().to(`user:${userId}`).emit(eventName, payload);
+  } catch {
+    // Ignore if Socket.IO is not initialized
+  }
+}
+
+async function processThankyouCampaignInBackground({
+  jobId,
+  orderOsUserId,
+  waToken,
+  targetBase,
+  sheetName,
+  batchLabel,
+  contacts,
+}) {
+  try {
+    const sheetPayload = Buffer.from(
+      JSON.stringify({
+        name: sheetName,
+        description: `Thankyou Message (${batchLabel})`,
+      }),
+      "utf8"
+    );
+
+    const createSheetRes = await requestWhatsAppApi(
+      "POST",
+      `${targetBase}/contact-sheets`,
+      {
+        "content-type": "application/json",
+        authorization: `Bearer ${waToken}`,
+      },
+      sheetPayload
+    );
+
+    if (!createSheetRes.ok || !createSheetRes.data?.data?.id) {
+      const errMsg =
+        createSheetRes.data?.message ||
+        createSheetRes.data?.error ||
+        `Failed to create contact sheet (${createSheetRes.status})`;
+      throw new Error(errMsg);
+    }
+
+    const sheet = createSheetRes.data.data;
+
+    const sheetRows = contacts.map((c) => ({
+      Name: String(c.name || "").trim() || "Customer",
+      Phone: String(c.phone || "").trim(),
+      ASIN: String(c.asin || "").trim(),
+    }));
+    const ws = XLSX.utils.json_to_sheet(sheetRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Contacts");
+    const xlsxBuffer = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+
+    const multipart = buildMultipartFormBody(
+      { sheetId: sheet.id },
+      {
+        fieldName: "file",
+        filename: `${sheet.name}.xlsx`,
+        contentType:
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buffer: xlsxBuffer,
+      }
+    );
+
+    const uploadRes = await requestWhatsAppApi(
+      "POST",
+      `${targetBase}/contacts/upload`,
+      {
+        "content-type": multipart.contentType,
+        authorization: `Bearer ${waToken}`,
+      },
+      multipart.body
+    );
+
+    if (!uploadRes.ok) {
+      const errMsg =
+        uploadRes.data?.message ||
+        uploadRes.data?.error ||
+        `Failed to upload contacts (${uploadRes.status})`;
+      throw new Error(errMsg);
+    }
+
+    const uploadData = uploadRes.data || {};
+    emitWhatsAppCampaignEvent(
+      orderOsUserId,
+      "whatsapp:thankyouCampaignCompleted",
+      {
+        jobId,
+        sheetId: sheet.id,
+        sheetName: sheet.name,
+        totalProcessed:
+          Number(uploadData.totalProcessed || 0) || contacts.length,
+        asinProcessedCount: Number(uploadData.asinProcessedCount || 0),
+        asinTemplatesCreated: Number(uploadData.asinTemplatesCreated || 0),
+        autoDispatchedCampaigns: Number(uploadData.autoDispatchedCampaigns || 0),
+        autoDispatchedRecipients: Number(
+          uploadData.autoDispatchedRecipients || 0
+        ),
+      }
+    );
+  } catch (err) {
+    const message =
+      err instanceof Error
+        ? err.message
+        : "Failed to create contact sheet and send WhatsApp campaign.";
+    console.error("[WhatsApp Thankyou Campaign Background Error]:", message);
+    emitWhatsAppCampaignEvent(
+      orderOsUserId,
+      "whatsapp:thankyouCampaignFailed",
+      {
+        jobId,
+        sheetName,
+        message,
+      }
+    );
+  }
+}
+
+router.post("/thankyou-campaign", async (req, res, next) => {
+  try {
+    const orderOsUserId = resolveOrderOsUserId(req);
+    let waToken = null;
+
+    if (orderOsUserId) {
+      try {
+        const conn = await getConnectionForUser(orderOsUserId);
+        waToken = conn?.waToken || null;
+      } catch {
+        waToken = null;
+      }
+    } else {
+      waToken = req.cookies?.[COOKIE_NAME] || null;
+    }
+
+    if (!waToken) {
+      return res.status(401).json({
+        success: false,
+        message: "WhatsApp Messaging account is not connected.",
+      });
+    }
+
+    const rawContacts = Array.isArray(req.body?.contacts)
+      ? req.body.contacts
+      : [];
+    const validContacts = rawContacts.filter((c) =>
+      Boolean(c && typeof c.phone === "string" && c.phone.trim())
+    );
+
+    if (validContacts.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "No valid customer contacts with phone numbers found.",
+      });
+    }
+
+    const username = String(req.body?.username || "OrderOS").trim() || "OrderOS";
+    const batchLabel =
+      String(req.body?.batchLabel || "Selected Batch").trim() || "Selected Batch";
+
+    const now = new Date();
+    const dateLabel = now.toLocaleDateString("en-IN", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      timeZone: "Asia/Kolkata",
+    });
+    const timeSuffix = now.toLocaleTimeString("en-IN", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+      hour12: false,
+      timeZone: "Asia/Kolkata",
+    });
+    const baseName = `${username}_${dateLabel}`.slice(0, 86);
+    const sheetName = `${baseName} (${timeSuffix})`.slice(0, 100);
+    const jobId = crypto.randomUUID();
+    const targetBase = getTargetBaseUrl();
+
+    res.status(202).json({
+      success: true,
+      queued: true,
+      data: {
+        jobId,
+        sheetName,
+        totalContacts: validContacts.length,
+      },
+    });
+
+    void processThankyouCampaignInBackground({
+      jobId,
+      orderOsUserId,
+      waToken,
+      targetBase,
+      sheetName,
+      batchLabel,
+      contacts: validContacts,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
 
 router.post("/auth/logout", async (req, res, next) => {
   try {

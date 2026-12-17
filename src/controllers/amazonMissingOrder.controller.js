@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { Prisma } from "@prisma/client";
 import prisma from "../config/prisma.js";
 
 /**
@@ -151,16 +152,26 @@ export const saveMissingOrdersController = async (req, res, next) => {
     }
 
     if (toInsert.length > 0) {
-      for (const row of toInsert) {
-        await prisma.$executeRaw`
-          INSERT INTO "Amazon_MissingOrders" (
-            "id", "invoice", "orderId", "awb", "asin", "sellerSku", "customer",
-            "packingScanStatus", "missingFrom", "userId", "createdAt", "updatedAt", "expiresAt", "batchId"
-          ) VALUES (
-            ${row.id}, ${row.invoice}, ${row.orderId}, ${row.awb}, ${row.asin}, ${row.sellerSku}, ${row.customer},
-            ${row.packingScanStatus}, ${row.missingFrom}, ${row.userId}, ${row.createdAt}, ${row.updatedAt}, ${row.expiresAt}, ${row.batchId}
-          )
-        `;
+      if (prisma.amazonMissingOrder) {
+        await prisma.amazonMissingOrder.createMany({
+          data: toInsert,
+          skipDuplicates: true,
+        });
+      } else {
+        const CHUNK_SIZE = 200;
+        for (let i = 0; i < toInsert.length; i += CHUNK_SIZE) {
+          const chunk = toInsert.slice(i, i + CHUNK_SIZE);
+          const values = chunk.map(
+            (row) =>
+              Prisma.sql`(${row.id}, ${row.invoice}, ${row.orderId}, ${row.awb}, ${row.asin}, ${row.sellerSku}, ${row.customer}, ${row.packingScanStatus}, ${row.missingFrom}, ${row.userId}, ${row.createdAt}, ${row.updatedAt}, ${row.expiresAt}, ${row.batchId})`
+          );
+          await prisma.$executeRaw`
+            INSERT INTO "Amazon_MissingOrders" (
+              "id", "invoice", "orderId", "awb", "asin", "sellerSku", "customer",
+              "packingScanStatus", "missingFrom", "userId", "createdAt", "updatedAt", "expiresAt", "batchId"
+            ) VALUES ${Prisma.join(values)}
+          `;
+        }
       }
     }
 

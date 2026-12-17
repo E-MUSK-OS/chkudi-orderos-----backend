@@ -76,9 +76,11 @@ export const saveBatchController = async (req, res, next) => {
 export const getBatchHistoryController = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { days = 7 } = req.query;
+    const { days = 7, includeResults } = req.query;
 
-    const batches = await getBatchHistoryService(userId, Number(days));
+    const batches = await getBatchHistoryService(userId, Number(days), {
+      includeResults: String(includeResults).toLowerCase() === "true",
+    });
 
     res.status(200).json({
       success: true,

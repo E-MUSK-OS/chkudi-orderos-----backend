@@ -162,8 +162,8 @@ export const saveBatchService = async ({
 /**
  * Get 7-day history list of active batches
  */
-export const getBatchHistoryService = async (userId, days = 7) => {
-  return await getAmazonProcessBatchesHistory(userId, days);
+export const getBatchHistoryService = async (userId, days = 7, options = {}) => {
+  return await getAmazonProcessBatchesHistory(userId, days, options);
 };
 
 /**
