@@ -290,6 +290,8 @@ test("production transport pins EU and India and uses the documented version-spe
 test("private mode blocks public OAuth and removes legacy webstore token test", async () => {
   const { default: auth } = await import("../../src/modules/amazon/auth/amazonAuth.routes.js");
   const { default: webstores } = await import("../../src/routes/webstore.routes.js");
+  // Route imports can load a developer's public OAuth settings from .env.
+  delete process.env.AMAZON_PUBLIC_REDIRECT_URI;
   for (const path of ["/login", "/callback", "/reconnect"]) {
     const route = auth.stack.find(layer => layer.route?.path === path).route;
     assert.equal(route.stack[0].handle({}, { sendStatus: code => code }), 404);

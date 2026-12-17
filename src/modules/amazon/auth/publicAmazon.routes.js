@@ -6,7 +6,7 @@ import { LWA_TOKEN_URL, MARKETPLACE_IDS } from "../common/constants.js";
 import { encryptToken } from "../common/crypto.js";
 import { clearAmazonToken, exchangeRefreshToken } from "../client/spApiClient.js";
 import { saveParticipations, disconnectAmazonAccount } from "./amazonAuth.service.js";
-import { publicConfig, startConsent, checkConsent, readPublicToken } from "./publicPolicy.js";
+import { apiCallbackUri, publicConfig, startConsent, checkConsent, readPublicToken } from "./publicPolicy.js";
 import { vendorOrders, amazonRead } from "../orders/vendorOrders.js";
 
 const router = Router();
@@ -43,11 +43,13 @@ router.post("/complete", async (req, res) => {
   if (!config || !checkConsent(config, userId, req.body) || typeof code !== "string" ||
       !code || code.length > 4096 || typeof partnerId !== "string" ||
       !/^[a-zA-Z0-9._:-]{1,100}$/.test(partnerId)) return res.sendStatus(400);
+  const redirectUri = req.body.viaApi === true ? apiCallbackUri() : config.redirect;
+  if (!redirectUri) return res.sendStatus(503);
   const seller = kind === "SELLER";
   try {
     const { data } = await axios.post(LWA_TOKEN_URL, new URLSearchParams({
       grant_type: "authorization_code", code, client_id: config.clientId,
-      client_secret: config.clientSecret, redirect_uri: config.redirect,
+      client_secret: config.clientSecret, redirect_uri: redirectUri,
     }), { timeout: 15000, maxRedirects: 0 });
     if (!data?.refresh_token || !data?.access_token) return res.sendStatus(502);
     let participations;

@@ -2,22 +2,22 @@ import { Router } from "express";
 import { verifyJWT } from "../../../middleware/auth.middleware.js";
 import {
   getAmazonAuthUrlController,
-  handleAmazonOAuthCallbackController,
   getAmazonAuthStatusController,
   disconnectAmazonAccountController,
   reconnectAmazonAccountController,
 } from "./amazonAuth.controller.js";
+import { forwardAmazonConsent } from "./publicPolicy.js";
 
 const router = Router();
 
-// Keep public OAuth code dormant in this private application.
+// Legacy login and reconnect stay disabled.
 const privateOnly = (_req, res) => res.sendStatus(404);
 
 // 1. Generate Amazon Authorization URL
 router.get("/login", privateOnly, verifyJWT, getAmazonAuthUrlController);
 
-// 2. OAuth Callback from Amazon (Public endpoint; validated via HMAC state token)
-router.get("/callback", privateOnly, handleAmazonOAuthCallbackController);
+// Public consent is validated by /connect/complete after returning to the browser.
+router.get("/callback", forwardAmazonConsent);
 
 // 3. Status of connected Amazon accounts
 router.get("/status", verifyJWT, getAmazonAuthStatusController);

@@ -3,6 +3,37 @@ import { decryptToken, getEncryptionKey } from "../common/crypto.js";
 
 export const indiaHosts = { SELLER: "sellercentral.amazon.in", VENDOR: "www.vendorcentral.in" };
 
+export function apiCallbackUri(env = process.env) {
+  const uri = env.AMAZON_OAUTH_REDIRECT_URI;
+  if (!URL.canParse(uri)) return null;
+  const url = new URL(uri);
+  return url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
+    url.pathname === "/api/v1/amazon/auth/callback" ? uri : null;
+}
+
+// Only the original settings tab has the verifier needed by /connect/complete.
+export function forwardAmazonConsent(req, res) {
+  const config = publicConfig("VENDOR") || publicConfig("SELLER");
+  if (!config || !apiCallbackUri()) return res.sendStatus(404);
+  const target = new URL(config.redirect);
+  if (target.pathname === "/api/v1/amazon/auth/callback") return res.sendStatus(503);
+  const query = req.query;
+  if (query.error || !query.spapi_oauth_code && !query.amazon_callback_uri) {
+    target.searchParams.set("error", "authorization_failed");
+  } else {
+    const fields = query.spapi_oauth_code
+      ? ["spapi_oauth_code", "state", "selling_partner_id"]
+      : ["amazon_callback_uri", "amazon_state", "selling_partner_id"];
+    for (const field of fields) {
+      if (typeof query[field] !== "string" || !query[field]) return res.sendStatus(400);
+      target.searchParams.set(field, query[field]);
+    }
+    if (query.spapi_oauth_code) target.searchParams.set("via_api", "1");
+  }
+  res.set({ "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
+  return res.redirect(target.href);
+}
+
 export function publicConfig(kind, env = process.env) {
   if (!Object.hasOwn(indiaHosts, kind)) return null;
   const prefix = "AMAZON_PUBLIC_" + kind + "_";
