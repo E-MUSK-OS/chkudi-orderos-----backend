@@ -127,9 +127,13 @@ router.post("/vendor-orders", async (req, res) => {
     const { accessToken } = await exchangeRefreshToken(token, config);
     res.json(await vendorOrders(accessToken, program));
   } catch (err) {
-    res.status(502).json({ message: err.response?.status === 403
-      ? "Amazon denied access to this Vendor program. Check roles and authorization."
-      : "Could not read Vendor orders. Retry or reconnect your account." });
+    if (err.response?.status === 403) {
+      const name = program === "DIRECT" ? "Direct Fulfillment" : "Purchase Orders";
+      return res.status(403).json({
+        message: `Amazon denied access to ${name}. Check your Vendor permissions and app authorization.`,
+      });
+    }
+    res.status(502).json({ message: "Could not read Vendor orders. Retry or reconnect your account." });
   }
 });
 
