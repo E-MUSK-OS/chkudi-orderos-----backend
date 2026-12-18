@@ -205,32 +205,37 @@ export const updateProductService = async (id, userId, data) => {
     }
   }
 
-  // Also cascade generateBarcode to AsinImport for all child variants with an ASIN
+  // Also cascade generateBarcode to AsinImport for all child variants with an ASIN (in parallel)
   if (data.generateBarcode !== undefined) {
     try {
       const childVariants = await prisma.productVariant.findMany({
-        where: { productId: id },
+        where: { productId: id, asin: { not: null } },
         select: { asin: true, variantSku: true, rackAddress: true },
       });
 
-      for (const cv of childVariants) {
-        if (cv.asin && cv.asin.trim()) {
-          await upsertAsinImport({
-            userId,
-            asin: cv.asin.trim(),
-            sku: cv.variantSku ? cv.variantSku.trim() : "",
-            rackAddress: cv.rackAddress ? cv.rackAddress.trim() : effectiveRack,
-            generateBarcode: barcodeVal,
-          });
-        }
+      const validChildVariants = childVariants.filter((cv) => cv.asin && cv.asin.trim());
+      if (validChildVariants.length > 0) {
+        await Promise.allSettled(
+          validChildVariants.map((cv) =>
+            upsertAsinImport({
+              userId,
+              asin: cv.asin.trim(),
+              sku: cv.variantSku ? cv.variantSku.trim() : "",
+              rackAddress: cv.rackAddress ? cv.rackAddress.trim() : effectiveRack,
+              generateBarcode: barcodeVal,
+            })
+          )
+        );
       }
     } catch (cvAsinErr) {
       console.error("Failed to sync child variants to AsinImport:", cvAsinErr);
     }
   }
 
-  await autoPersistProductOptions(userId, updateFields);
-  await syncProductInventoryService(product.id, userId, undefined, warehouseStocks);
+  await Promise.all([
+    autoPersistProductOptions(userId, updateFields),
+    syncProductInventoryService(product.id, userId, undefined, warehouseStocks),
+  ]);
   return updatedProduct;
 };
 
@@ -1207,18 +1212,23 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
       const variantSkuRaw = colIndexVariantSku !== -1 ? row[colIndexVariantSku] : "";
       const variantSku = String(variantSkuRaw || "").trim();
-      if (!variantSku) continue;
-
       const productSku = colIndexProductSku !== -1 ? String(row[colIndexProductSku] || "").trim() : "";
-
       const masterSkuRaw = colIndexMasterSku !== -1 ? row[colIndexMasterSku] : "";
-      let masterSku = String(masterSkuRaw || "").trim();
-      if (!masterSku) {
-        const lastDash = variantSku.lastIndexOf("-");
-        masterSku = lastDash > 0 ? variantSku.slice(0, lastDash) : variantSku;
+      const productName = colIndexProductName !== -1 ? String(row[colIndexProductName] || "").trim() : "";
+
+      if (!variantSku && !String(masterSkuRaw || "").trim() && !productSku && !productName) {
+        continue;
       }
 
-      const productName = colIndexProductName !== -1 ? String(row[colIndexProductName] || "").trim() : "";
+      let masterSku = String(masterSkuRaw || "").trim();
+      if (!masterSku) {
+        if (variantSku) {
+          const lastDash = variantSku.lastIndexOf("-");
+          masterSku = lastDash > 0 ? variantSku.slice(0, lastDash) : variantSku;
+        } else {
+          masterSku = productSku || productName;
+        }
+      }
       const category = colIndexCategory !== -1 ? String(row[colIndexCategory] || "").trim() : "";
       const subCategory = colIndexSubCategory !== -1 ? String(row[colIndexSubCategory] || "").trim() : "";
       const brand = colIndexBrand !== -1 ? String(row[colIndexBrand] || "").trim() : "";
@@ -1256,8 +1266,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const rackAddress = colIndexRack !== -1 ? String(row[colIndexRack] || "").trim() : "";
 
       try {
-        // O(1) lookup from prefetched variants map
-        const existingVariant = variantBySkuMap.get(variantSku.toLowerCase()) || null;
+        // O(1) lookup from prefetched variants map (only when variantSku is provided)
+        const existingVariant = variantSku
+          ? variantBySkuMap.get(variantSku.toLowerCase()) || null
+          : null;
 
         let product = null;
 
@@ -1654,15 +1666,17 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             }
           }
 
-          pendingNewVariantsList.push({
-            productRef: product,
-            variantSku,
-            asin: asin || null,
-            myntraSku: myntraSku || null,
-            fsnCode: fsnCode || null,
-            rackAddress: rackAddress || null,
-            attrEntries,
-          });
+          if (variantSku) {
+            pendingNewVariantsList.push({
+              productRef: product,
+              variantSku,
+              asin: asin || null,
+              myntraSku: myntraSku || null,
+              fsnCode: fsnCode || null,
+              rackAddress: rackAddress || null,
+              attrEntries,
+            });
+          }
 
           importedCount++;
         }
@@ -2021,8 +2035,23 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     if (!masterSku) continue;
 
     const categoryRaw = colIndexCategory !== -1 ? row[colIndexCategory] : "";
+    const subCategoryRaw = colIndexSubCategory !== -1 ? row[colIndexSubCategory] : "";
     const brandRaw = colIndexBrand !== -1 ? row[colIndexBrand] : "";
     const unitRaw = colIndexUnit !== -1 ? row[colIndexUnit] : "";
+    const genderRaw = colIndexGender !== -1 ? row[colIndexGender] : "";
+    const hsnRaw = colIndexHsnCode !== -1 ? row[colIndexHsnCode] : "";
+    const descRaw = colIndexDescription !== -1 ? row[colIndexDescription] : "";
+    const marketplaceRaw = colIndexMarketplace !== -1 ? row[colIndexMarketplace] : "";
+    const refPartyRaw = colIndexReferenceParty !== -1 ? row[colIndexReferenceParty] : "";
+    const gstRaw = colIndexGstRate !== -1 ? row[colIndexGstRate] : null;
+    const costRaw = colIndexCost !== -1 ? row[colIndexCost] : null;
+    const dealerRateRaw = colIndexDealerRate !== -1 ? row[colIndexDealerRate] : null;
+    const retailRateRaw = colIndexRetailRate !== -1 ? row[colIndexRetailRate] : null;
+    const mrpRaw = colIndexMrp !== -1 ? row[colIndexMrp] : "";
+    const openingStockRaw = colIndexOpeningStock !== -1 ? row[colIndexOpeningStock] : null;
+    const minStockRaw = colIndexMinStock !== -1 ? row[colIndexMinStock] : null;
+    const reorderStockRaw = colIndexReorderStock !== -1 ? row[colIndexReorderStock] : null;
+    const activeRaw = colIndexActive !== -1 ? String(row[colIndexActive] || "").trim().toLowerCase() : "";
     const rackRaw = colIndexRack !== -1 ? row[colIndexRack] : "";
     const asinRaw = colIndexAsin !== -1 ? row[colIndexAsin] : "";
     const myntraSkuRaw = colIndexMyntraSku !== -1 ? row[colIndexMyntraSku] : "";
@@ -2035,7 +2064,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
         null;
 
       if (!existingProduct) {
-        // Create new product in Branch B
+        // Create new parent product in Branch B without forcing Color/Size/ASIN/VariantSKU
         const newProduct = await prisma.product.create({
           data: {
             userId,
@@ -2043,25 +2072,27 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             masterSku,
             sku: masterSku,
             category: categoryRaw ? String(categoryRaw).trim() : "General",
+            subCategory: subCategoryRaw ? String(subCategoryRaw).trim() : null,
             brand: brandRaw ? String(brandRaw).trim() : null,
             unit: unitRaw ? String(unitRaw).trim() : "Pcs",
+            gender: genderRaw ? String(genderRaw).trim() : null,
+            hsnCode: hsnRaw ? String(hsnRaw).trim() : null,
+            description: descRaw ? String(descRaw).trim() : null,
+            marketplace: marketplaceRaw ? String(marketplaceRaw).trim() : "All",
+            referenceParty: refPartyRaw ? String(refPartyRaw).trim() : null,
+            gstRate: gstRaw !== null && gstRaw !== "" ? parseFloat(gstRaw) || null : null,
+            productCost: costRaw !== null && costRaw !== "" ? parseFloat(costRaw) || 0 : 0,
+            dealerRate: dealerRateRaw !== null && dealerRateRaw !== "" ? parseFloat(dealerRateRaw) || 0 : 0,
+            retailRate: retailRateRaw !== null && retailRateRaw !== "" ? parseFloat(retailRateRaw) || 0 : 0,
+            mrp: mrpRaw ? String(mrpRaw).trim() : null,
+            openingStock: openingStockRaw !== null && openingStockRaw !== "" ? parseInt(openingStockRaw, 10) || 0 : 0,
+            minimumStock: minStockRaw !== null && minStockRaw !== "" ? parseInt(minStockRaw, 10) || 0 : 0,
+            reorderLevelStock: reorderStockRaw !== null && reorderStockRaw !== "" ? parseInt(reorderStockRaw, 10) || 0 : 0,
             rackAddress: rackRaw ? String(rackRaw).trim() : null,
             asin: asinRaw ? String(asinRaw).trim() : null,
             myntraSku: myntraSkuRaw ? String(myntraSkuRaw).trim() : null,
             fsnCode: fsnCodeRaw ? String(fsnCodeRaw).trim() : null,
-            isActive: true,
-          },
-        });
-
-        await prisma.productVariant.create({
-          data: {
-            productId: newProduct.id,
-            variantSku: masterSku,
-            asin: newProduct.asin,
-            myntraSku: newProduct.myntraSku,
-            fsnCode: newProduct.fsnCode,
-            rackAddress: newProduct.rackAddress,
-            isActive: true,
+            isActive: activeRaw ? ["yes", "true", "1", "active"].includes(activeRaw) : true,
           },
         });
 

@@ -5,6 +5,7 @@ import { amazonLogger } from "../common/logger.js";
 import { syncLinkedStores } from "../orders/vendorPoSync.js";
 import { pollAcknowledgements } from "../orders/vendorAck.js";
 import { pollInventory, runDailyInventory } from "../inventory/vendorInventory.js";
+import { pollSales, runDailySales } from "../sales/vendorSales.js";
 
 /**
  * Returns all active, connected Amazon accounts across all users.
@@ -38,6 +39,8 @@ export function startAmazonCrons() {
   cron.schedule("* * * * *", async () => {
     try { await pollInventory(); }
     catch { amazonLogger.error("Could not check Vendor inventory reports"); }
+    try { await pollSales(); }
+    catch { amazonLogger.error("Could not check Vendor sales reports"); }
   }, { noOverlap: true });
   if (process.env.AMAZON_SYNC_ENABLED === "false") {
     amazonLogger.info("Automated Amazon SP-API Crons are disabled via AMAZON_SYNC_ENABLED=false");
@@ -47,6 +50,8 @@ export function startAmazonCrons() {
   cron.schedule("15 9 * * *", async () => {
     try { await runDailyInventory(); }
     catch { amazonLogger.error("Could not schedule Vendor inventory reports"); }
+    try { await runDailySales(); }
+    catch { amazonLogger.error("Could not schedule Vendor sales reports"); }
   }, { timezone: "UTC", noOverlap: true });
 
   cron.schedule("*/5 * * * *", async () => {

@@ -871,6 +871,7 @@ model MarketplaceAccount {
   webhookEvents    AmazonWebhookEvent[]
   reportJobs       AmazonReportJob[]
   vendorInventory  VendorInventory[]
+  vendorSales      VendorSales[]
   notificationSubscriptions AmazonNotificationSubscription[]
 
   @@unique([userId, marketplaceId, sellerCode])
@@ -880,6 +881,21 @@ model MarketplaceAccount {
 }
 
 model VendorInventory {
+  accountId String
+  day       String
+  status    String
+  reportId  String?
+  rows      Json?
+  syncedAt  DateTime?
+  updatedAt DateTime @updatedAt
+  message   String?
+  account   MarketplaceAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([accountId, day])
+  @@index([status, updatedAt])
+}
+
+model VendorSales {
   accountId String
   day       String
   status    String

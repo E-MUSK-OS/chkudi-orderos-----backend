@@ -11,6 +11,7 @@ import { vendorOrders, amazonRead } from "../orders/vendorOrders.js";
 import { poHandler, runSync, saveLink, settings } from "../orders/vendorPoSync.js";
 import { handleAcknowledgement } from "../orders/vendorAck.js";
 import { inventoryAction } from "../inventory/vendorInventory.js";
+import { salesDashboardAction } from "../sales/vendorSales.js";
 
 const router = Router();
 const india = MARKETPLACE_IDS.IN.id;
@@ -27,6 +28,13 @@ router.post("/inventory", async (req, res) => {
     res.json(await inventoryAction(req.user.id, req.body ?? {}));
   } catch (err) {
     res.status(422).json({ message: err.poError ? err.message : "Could not load Vendor inventory. Check database setup and retry." });
+  }
+});
+router.post("/sales-dashboard", async (req, res) => {
+  try {
+    res.json(await salesDashboardAction(req.user.id, req.body ?? {}));
+  } catch (err) {
+    res.status(422).json({ message: err.poError ? err.message : "Could not load Vendor sales dashboard. Check database setup and retry." });
   }
 });
 router.post("/po/settings", poHandler((userId, body) => settings(userId, body.storeId)));
