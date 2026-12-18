@@ -220,11 +220,18 @@ export const connectMyntraAccountService = async (
   // EXACT API URLs:
   // - https://api-integration.myntra.com/authorization/generate_token
   // - https://api-integration.myntra.com/authorization/refresh_token
-  const candidateDomains = [
-    process.env.MYNTRA_AUTH_URL ? process.env.MYNTRA_AUTH_URL.replace(/\/authorization\/.*$/, "") : null,
-    "https://api-integration.myntra.com",
-    "https://mockify.myntrainfo.com",
-  ].filter(Boolean);
+  const candidateDomains = Array.from(
+    new Set(
+      [
+        process.env.MYNTRA_AUTH_URL
+          ? process.env.MYNTRA_AUTH_URL.replace(/\/authorization\/.*$/, "").replace(/\/+$/, "")
+          : null,
+        "http://pretrtest-neo.myntapi.com",
+        "https://mockify.myntrainfo.com",
+        "https://api-integration.myntra.com",
+      ].filter(Boolean)
+    )
+  );
 
   let accessToken = null;
   let refreshToken = null;
@@ -446,4 +453,110 @@ export const getMarketplaceConnectionService = async (id, userId) => {
   }
 
   return account.connection;
+};
+
+// ==================================================================================
+// ==================== MYNTRA TOKEN & CONNECTION HELPERS ===========================
+// ==================================================================================
+
+export const getValidMyntraConnection = async (userId, marketplaceAccountId = null) => {
+  const account = await prisma.marketplaceAccount.findFirst({
+    where: {
+      userId,
+      ...(marketplaceAccountId ? { id: marketplaceAccountId } : {}),
+      isActive: true,
+      connectionStatus: "CONNECTED",
+      marketplace: {
+        marketplaceCode: "MYNTRA",
+      },
+    },
+    include: {
+      connection: true,
+      marketplace: true,
+    },
+    orderBy: { updatedAt: "desc" },
+  });
+
+  if (!account || !account.connection || account.connection.status !== "CONNECTED") {
+    throw new Error("No connected Myntra account found for your profile.");
+  }
+
+  const conn = account.connection;
+  const creds = conn.credentials && typeof conn.credentials === "object" ? conn.credentials : {};
+  const meta = conn.tokenMetadata && typeof conn.tokenMetadata === "object" ? conn.tokenMetadata : {};
+
+  const gateway = (
+    meta.gateway ||
+    creds.gateway ||
+    (process.env.MYNTRA_AUTH_URL
+      ? process.env.MYNTRA_AUTH_URL.replace(/\/authorization\/.*$/, "")
+      : "http://pretrtest-neo.myntapi.com")
+  ).replace(/\/+$/, "");
+
+  const accessToken = meta.accessToken || meta.myntra_Access_token || "";
+  const refreshToken = meta.refreshToken || meta.myntra_Refresh_token || conn.encryptedRefreshToken || "";
+  const merchantId = creds.merchantId || account.sellerCode || "";
+  const mockingPartnerName =
+    creds.mockingPartnerName || process.env.MYNTRA_MOCKING_PARTNER_NAME || "";
+
+  if (!accessToken) {
+    throw new Error("Myntra access token is missing. Please reconnect your Myntra account.");
+  }
+
+  return {
+    account,
+    connection: conn,
+    gateway,
+    accessToken,
+    refreshToken,
+    merchantId,
+    mockingPartnerName,
+  };
+};
+
+export const refreshMyntraToken = async (connectionContext) => {
+  const { connection, gateway, refreshToken, merchantId } = connectionContext;
+  if (!refreshToken || !merchantId) {
+    throw new Error("Cannot refresh Myntra token: missing refresh_token or merchant_id.");
+  }
+
+  const res = await fetch(`${gateway}/authorization/refresh_token`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      refresh_token: refreshToken,
+      "User-Agent": "PostmanRuntime/7.39.0",
+    },
+    body: JSON.stringify({ merchant_id: merchantId }),
+  });
+
+  const newAccessToken = res.headers.get("access_token");
+  const newRefreshToken = res.headers.get("refresh_token") || refreshToken;
+
+  if (!res.ok || !newAccessToken) {
+    throw new Error(`Myntra token refresh failed (${res.status}).`);
+  }
+
+  const oldMeta =
+    connection.tokenMetadata && typeof connection.tokenMetadata === "object"
+      ? connection.tokenMetadata
+      : {};
+
+  await prisma.marketplaceConnection.update({
+    where: { id: connection.id },
+    data: {
+      encryptedRefreshToken: newRefreshToken,
+      tokenMetadata: {
+        ...oldMeta,
+        accessToken: newAccessToken,
+        myntra_Access_token: newAccessToken,
+        refreshToken: newRefreshToken,
+        myntra_Refresh_token: newRefreshToken,
+        refreshedAt: new Date().toISOString(),
+      },
+      lastError: null,
+    },
+  });
+
+  return newAccessToken;
 };

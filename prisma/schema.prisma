@@ -1060,6 +1060,34 @@ model MyntraImport {
   @@map("myntra_imports")
 }
 
+model MyntraOrder {
+  id                   String   @id @default(cuid())
+  userId               String
+  marketplaceAccountId String?
+  sellerOrderId        String
+  packetId             String?
+  trackingNumber       String?
+  warehouse            String?
+  sku                  String?
+  orderLineIds         Json?
+  itemsCount           Int      @default(1)
+  quantity             Int      @default(1)
+  status               String   @default("OPEN")
+  onHold               Boolean  @default(false)
+  orderedOn            DateTime @default(now())
+  rawPayload           Json?
+  lastWebhookEvent     String?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@unique([userId, sellerOrderId])
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([packetId])
+  @@index([status])
+  @@map("Myntra_Orders")
+}
+
 model FlipkartImport {
   id          String   @id @default(cuid())
   fsn         String

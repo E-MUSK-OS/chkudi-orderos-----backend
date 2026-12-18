@@ -32,7 +32,10 @@ export const updateProfileSchema = z
       .or(z.date())
       .optional()
       .nullable()
-      .transform((val) => (val ? new Date(val) : null)),
+      .transform((val) => {
+        if (val === undefined) return undefined;
+        return val ? new Date(val) : null;
+      }),
 
     gender: z
       .string()
