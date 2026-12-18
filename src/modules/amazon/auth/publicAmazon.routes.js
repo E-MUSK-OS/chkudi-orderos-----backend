@@ -10,6 +10,7 @@ import { apiCallbackUri, publicConfig, startConsent, checkConsent, readPublicTok
 import { vendorOrders, amazonRead } from "../orders/vendorOrders.js";
 import { poHandler, runSync, saveLink, settings } from "../orders/vendorPoSync.js";
 import { handleAcknowledgement } from "../orders/vendorAck.js";
+import { inventoryAction } from "../inventory/vendorInventory.js";
 
 const router = Router();
 const india = MARKETPLACE_IDS.IN.id;
@@ -21,6 +22,13 @@ router.use(verifyJWT, (req, res, next) => {
   next();
 });
 
+router.post("/inventory", async (req, res) => {
+  try {
+    res.json(await inventoryAction(req.user.id, req.body ?? {}));
+  } catch (err) {
+    res.status(422).json({ message: err.poError ? err.message : "Could not load Vendor inventory. Check database setup and retry." });
+  }
+});
 router.post("/po/settings", poHandler((userId, body) => settings(userId, body.storeId)));
 router.post("/po/link", poHandler(saveLink));
 router.post("/po/sync", poHandler(runSync));

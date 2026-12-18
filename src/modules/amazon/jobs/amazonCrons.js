@@ -4,6 +4,7 @@ import { dispatchAmazonSyncJob } from "./amazonQueue.js";
 import { amazonLogger } from "../common/logger.js";
 import { syncLinkedStores } from "../orders/vendorPoSync.js";
 import { pollAcknowledgements } from "../orders/vendorAck.js";
+import { pollInventory, runDailyInventory } from "../inventory/vendorInventory.js";
 
 /**
  * Returns all active, connected Amazon accounts across all users.
@@ -33,10 +34,20 @@ async function getConnectedAmazonAccounts() {
  * Starts automated cron schedules for Amazon SP-API.
  */
 export function startAmazonCrons() {
+  // Finish manually requested reports even when automatic imports are disabled.
+  cron.schedule("* * * * *", async () => {
+    try { await pollInventory(); }
+    catch { amazonLogger.error("Could not check Vendor inventory reports"); }
+  }, { noOverlap: true });
   if (process.env.AMAZON_SYNC_ENABLED === "false") {
     amazonLogger.info("Automated Amazon SP-API Crons are disabled via AMAZON_SYNC_ENABLED=false");
     return;
   }
+
+  cron.schedule("15 9 * * *", async () => {
+    try { await runDailyInventory(); }
+    catch { amazonLogger.error("Could not schedule Vendor inventory reports"); }
+  }, { timezone: "UTC", noOverlap: true });
 
   cron.schedule("*/5 * * * *", async () => {
     try { await pollAcknowledgements(); }

@@ -870,12 +870,28 @@ model MarketplaceAccount {
   syncLogs         AmazonSyncLog[]
   webhookEvents    AmazonWebhookEvent[]
   reportJobs       AmazonReportJob[]
+  vendorInventory  VendorInventory[]
   notificationSubscriptions AmazonNotificationSubscription[]
 
   @@unique([userId, marketplaceId, sellerCode])
   @@index([userId])
   @@index([marketplaceId])
   @@index([amazonSellerId])
+}
+
+model VendorInventory {
+  accountId String
+  day       String
+  status    String
+  reportId  String?
+  rows      Json?
+  syncedAt  DateTime?
+  updatedAt DateTime @updatedAt
+  message   String?
+  account   MarketplaceAccount @relation(fields: [accountId], references: [id], onDelete: Cascade)
+
+  @@id([accountId, day])
+  @@index([status, updatedAt])
 }
 
 model MarketplaceConnection {
