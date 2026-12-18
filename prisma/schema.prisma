@@ -2713,6 +2713,17 @@ model EmployeeAbsentRecord {
 // ============================ REQUESTED PO MODEL ==================================
 // ==================================================================================
 
+model VendorPoLink {
+  storeId    String   @id
+  userId     String
+  accountId  String
+  vendorCode String
+  autoSync   Boolean  @default(false)
+  updatedAt  DateTime @updatedAt
+
+  @@unique([userId, accountId, vendorCode])
+}
+
 model RequestedPO {
   id              String    @id @default(cuid())
   userId          String
@@ -2730,6 +2741,10 @@ model RequestedPO {
   status          String    @default("Uploaded") // "Uploaded" | "Processed" | "Pending"
   columns         Json?     @default("[]")
   items           Json      @default("[]")
+  vendorAccountId String?
+  vendorCode      String?
+  amazonState     String?
+  amazonRevision  String?
 
   createdAt       DateTime  @default(now())
   updatedAt       DateTime  @updatedAt
@@ -2737,6 +2752,7 @@ model RequestedPO {
   @@index([userId])
   @@index([storeId])
   @@index([poNumber])
+  @@unique([userId, vendorAccountId, poNumber])
 }
 
 enum Role {

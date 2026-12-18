@@ -8,6 +8,8 @@ import { clearAmazonToken, exchangeRefreshToken } from "../client/spApiClient.js
 import { saveParticipations, disconnectAmazonAccount } from "./amazonAuth.service.js";
 import { apiCallbackUri, publicConfig, startConsent, checkConsent, readPublicToken } from "./publicPolicy.js";
 import { vendorOrders, amazonRead } from "../orders/vendorOrders.js";
+import { poHandler, runSync, saveLink, settings } from "../orders/vendorPoSync.js";
+import { handleAcknowledgement } from "../orders/vendorAck.js";
 
 const router = Router();
 const india = MARKETPLACE_IDS.IN.id;
@@ -18,6 +20,12 @@ router.use(verifyJWT, (req, res, next) => {
   if (!req.user.id || req.actualUserId !== req.user.id || !req.user.isVerified) return res.sendStatus(403);
   next();
 });
+
+router.post("/po/settings", poHandler((userId, body) => settings(userId, body.storeId)));
+router.post("/po/link", poHandler(saveLink));
+router.post("/po/sync", poHandler(runSync));
+router.post("/po/acknowledge", poHandler((userId, body) => handleAcknowledgement(userId, body, true)));
+router.post("/po/status", poHandler((userId, body) => handleAcknowledgement(userId, body)));
 
 router.get("/", async (req, res) => {
   const vendors = await prisma.marketplaceAccount.findMany({

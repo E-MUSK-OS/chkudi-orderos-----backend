@@ -2,6 +2,8 @@ import cron from "node-cron";
 import prisma from "../../../config/prisma.js";
 import { dispatchAmazonSyncJob } from "./amazonQueue.js";
 import { amazonLogger } from "../common/logger.js";
+import { syncLinkedStores } from "../orders/vendorPoSync.js";
+import { pollAcknowledgements } from "../orders/vendorAck.js";
 
 /**
  * Returns all active, connected Amazon accounts across all users.
@@ -35,6 +37,16 @@ export function startAmazonCrons() {
     amazonLogger.info("Automated Amazon SP-API Crons are disabled via AMAZON_SYNC_ENABLED=false");
     return;
   }
+
+  cron.schedule("*/5 * * * *", async () => {
+    try { await pollAcknowledgements(); }
+    catch { amazonLogger.error("Could not check Vendor acknowledgements"); }
+  }, { noOverlap: true });
+
+  cron.schedule("*/30 * * * *", async () => {
+    try { await syncLinkedStores(); }
+    catch { amazonLogger.error("Could not schedule Vendor PO imports"); }
+  }, { noOverlap: true });
 
   // 1. Order Sync Cron (Default: every 15 minutes: "*/15 * * * *")
   const orderSchedule = process.env.AMAZON_ORDER_SYNC_INTERVAL || "*/15 * * * *";

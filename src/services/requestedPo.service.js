@@ -172,8 +172,28 @@ export const upsertRequestedPOService = async (userId, data) => {
   };
 
   if (existing) {
+    if (existing.vendorAccountId && (id !== existing.id || storeId !== existing.storeId ||
+        cleanPoNumber !== existing.poNumber || existing.amazonRevision !== data.amazonRevision)) {
+      throw Object.assign(new Error("This Amazon PO already exists or has changed. Refresh the PO before editing."), { statusCode: 409 });
+    }
+    if (existing.vendorAccountId) {
+      // Scanning can only change counts. Never trust client-supplied decisions or packing limits.
+      if (!Array.isArray(items) || items.length !== existing.items.length) {
+        throw Object.assign(new Error("Amazon PO lines changed. Reload before scanning."), {statusCode:409});
+      }
+      const scannedItems = existing.items.map((old, idx) => {
+        const next = items[idx];
+        const scanned = next?.scannedQuantity;
+        if (next?.id !== old.id || !Number.isSafeInteger(scanned) || scanned < old.scannedQuantity ||
+            scanned > (old.packableQuantity ?? 0)) {
+          throw Object.assign(new Error("Scan exceeds the confirmed quantity or is stale. Reload this PO."), {statusCode:409});
+        }
+        return {...old, scannedQuantity:scanned, rawData:{...old.rawData,"Scanned Quantity":scanned,"SCANNED QUANTITY":scanned}};
+      });
+      return prisma.requestedPO.update({where:{id:existing.id,updatedAt:existing.updatedAt,amazonRevision:existing.amazonRevision},data:{items:scannedItems}});
+    }
     return await prisma.requestedPO.update({
-      where: { id: existing.id },
+      where: { id: existing.id, amazonRevision: existing.amazonRevision },
       data: payload,
     });
   }
