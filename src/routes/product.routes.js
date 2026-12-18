@@ -11,6 +11,7 @@ import {
   getProductById,
   updateProduct,
   deleteProduct,
+  bulkDeleteProducts,
   updateProductStatus,
   getProductStats,
   importProductsFromExcel,
@@ -34,6 +35,8 @@ router.get("/dropdown-options", verifyJWT, getDropdownOptions);
 router.post("/dropdown-options", verifyJWT, saveDropdownOption);
 
 router.post("/import-excel", verifyJWT, requirePermission("settings/manage-product", "create"), excelUpload.single("file"), importProductsFromExcel);
+
+router.post("/bulk-delete", verifyJWT, requirePermission("settings/manage-product", "delete"), bulkDeleteProducts);
 
 router.post("/", verifyJWT, requirePermission("settings/manage-product", "create"), createProduct);
 

@@ -15,6 +15,7 @@ import {
   getProductByIdService,
   updateProductService,
   deleteProductService,
+  bulkDeleteProductsService,
   updateProductStatusService,
   getProductStatsService,
   importProductsFromExcelService,
@@ -117,6 +118,37 @@ export const deleteProduct = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Product deleted successfully.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+// ======================================================
+// Bulk Delete Products
+// ======================================================
+
+export const bulkDeleteProducts = async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (ids.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one product to delete.",
+      });
+    }
+
+    const result = await bulkDeleteProductsService(ids, req.user.id);
+
+    const message =
+      result.skippedCount > 0
+        ? `Deleted ${result.deletedCount} product(s). Skipped ${result.skippedCount} product(s) used in Stock Transfers.`
+        : `Successfully deleted ${result.deletedCount} product(s).`;
+
+    return res.status(200).json({
+      success: true,
+      message,
+      data: result,
     });
   } catch (error) {
     next(error);

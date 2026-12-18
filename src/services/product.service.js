@@ -298,6 +298,143 @@ export const deleteProductService = async (id, userId) => {
 };
 
 // ======================================================
+// Bulk Delete Products
+// ======================================================
+
+export const bulkDeleteProductsService = async (ids, userId) => {
+  const uniqueIds = Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .filter((id) => typeof id === "string" && id.trim())
+        .map((id) => id.trim())
+    )
+  );
+
+  if (uniqueIds.length === 0) {
+    throw new Error("At least one product ID is required.");
+  }
+
+  const products = await prisma.product.findMany({
+    where: {
+      id: { in: uniqueIds },
+      userId,
+    },
+    include: { variants: true },
+  });
+
+  if (products.length === 0) {
+    throw new Error("No matching products found to delete.");
+  }
+
+  const asinsToDelete = new Set();
+  const skusToDelete = new Set();
+  const allVariantIds = [];
+  const variantToProductMap = new Map();
+
+  for (const product of products) {
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) {
+        allVariantIds.push(v.id);
+        variantToProductMap.set(v.id, product.id);
+      }
+    }
+  }
+
+  // Check which variants are referenced in StockTransferItem (RESTRICT FK)
+  const blockedProductIds = new Set();
+  if (allVariantIds.length > 0) {
+    const referencedTransferItems = await prisma.stockTransferItem.findMany({
+      where: { productVariantId: { in: allVariantIds } },
+      select: { productVariantId: true },
+    });
+    for (const item of referencedTransferItems) {
+      const pid = variantToProductMap.get(item.productVariantId);
+      if (pid) blockedProductIds.add(pid);
+    }
+  }
+
+  const deletableIds = [];
+  const deletableVariantIds = [];
+  const skippedNames = [];
+
+  for (const product of products) {
+    if (blockedProductIds.has(product.id)) {
+      skippedNames.push(product.productName || product.masterSku || product.id);
+      continue;
+    }
+
+    deletableIds.push(product.id);
+    if (product.asin && product.asin.trim()) {
+      asinsToDelete.add(product.asin.trim());
+    }
+    if (product.masterSku && product.masterSku.trim()) {
+      skusToDelete.add(product.masterSku.trim());
+    }
+    if (Array.isArray(product.variants)) {
+      for (const v of product.variants) {
+        deletableVariantIds.push(v.id);
+        if (v.asin && v.asin.trim()) {
+          asinsToDelete.add(v.asin.trim());
+        }
+        if (v.variantSku && v.variantSku.trim()) {
+          skusToDelete.add(v.variantSku.trim());
+        }
+      }
+    }
+  }
+
+  if (deletableIds.length === 0) {
+    const err = new Error(
+      "Cannot delete selected product(s) because they are referenced in Stock Transfers."
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  // Detach nullable OrderItem references before deleting variants
+  if (deletableVariantIds.length > 0) {
+    await prisma.orderItem.updateMany({
+      where: { productVariantId: { in: deletableVariantIds } },
+      data: { productVariantId: null },
+    });
+  }
+
+  const deleted = await prisma.product.deleteMany({
+    where: {
+      id: { in: deletableIds },
+      userId,
+    },
+  });
+
+  const orConditions = [];
+  if (asinsToDelete.size > 0) {
+    orConditions.push({ asin: { in: Array.from(asinsToDelete) } });
+  }
+  if (skusToDelete.size > 0) {
+    orConditions.push({ sku: { in: Array.from(skusToDelete) } });
+  }
+
+  if (orConditions.length > 0) {
+    try {
+      await prisma.asinImport.deleteMany({
+        where: {
+          userId,
+          OR: orConditions,
+        },
+      });
+    } catch (asinErr) {
+      console.error("Failed to delete AsinImport records on bulk product delete:", asinErr);
+    }
+  }
+
+  return {
+    deletedCount: deleted.count,
+    skippedCount: skippedNames.length,
+    skippedNames,
+  };
+};
+
+// ======================================================
 // Update Product Status
 // ======================================================
 
