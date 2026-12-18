@@ -234,7 +234,9 @@ export const updateProductService = async (id, userId, data) => {
 
   await Promise.all([
     autoPersistProductOptions(userId, updateFields),
-    syncProductInventoryService(product.id, userId, undefined, warehouseStocks),
+    Array.isArray(warehouseStocks) && warehouseStocks.length > 0
+      ? syncProductInventoryService(product.id, userId, undefined, warehouseStocks)
+      : syncManyProductsInventoryService([product.id], userId),
   ]);
   return updatedProduct;
 };
@@ -2013,6 +2015,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     if (p.sku) branchBBySkuMap.set(p.sku.toLowerCase().trim(), p);
   }
   const branchBPendingUpdates = new Map();
+  const branchBNewProductsMap = new Map();
   const branchBUniqueOptions = {
     category: new Set(),
     brand: new Set(),
@@ -2064,9 +2067,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
         null;
 
       if (!existingProduct) {
-        // Create new parent product in Branch B without forcing Color/Size/ASIN/VariantSKU
-        const newProduct = await prisma.product.create({
-          data: {
+        const masterKey = masterSku.toLowerCase();
+        if (!branchBNewProductsMap.has(masterKey)) {
+          const newProdData = {
             userId,
             productName: productNameRaw ? String(productNameRaw).trim() : masterSku,
             masterSku,
@@ -2093,17 +2096,14 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             myntraSku: myntraSkuRaw ? String(myntraSkuRaw).trim() : null,
             fsnCode: fsnCodeRaw ? String(fsnCodeRaw).trim() : null,
             isActive: activeRaw ? ["yes", "true", "1", "active"].includes(activeRaw) : true,
-          },
-        });
-
-        if (newProduct.category) branchBUniqueOptions.category.add(newProduct.category);
-        if (newProduct.brand) branchBUniqueOptions.brand.add(newProduct.brand);
-        if (newProduct.unit) branchBUniqueOptions.unit.add(newProduct.unit);
-        if (newProduct.rackAddress) branchBUniqueOptions.rackAddress.add(newProduct.rackAddress);
-        await syncProductInventoryService(newProduct.id, userId);
-
-        updatedProducts.push(newProduct);
-        importedCount++;
+          };
+          branchBNewProductsMap.set(masterKey, newProdData);
+          if (newProdData.category) branchBUniqueOptions.category.add(newProdData.category);
+          if (newProdData.brand) branchBUniqueOptions.brand.add(newProdData.brand);
+          if (newProdData.unit) branchBUniqueOptions.unit.add(newProdData.unit);
+          if (newProdData.rackAddress) branchBUniqueOptions.rackAddress.add(newProdData.rackAddress);
+          importedCount++;
+        }
       } else {
         const updateData = {};
         if (productNameRaw && String(productNameRaw).trim() !== (existingProduct.productName || "")) {
@@ -2146,8 +2146,25 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     }
   }
 
-  await flushBulkProductUpdates(branchBPendingUpdates);
-  await flushNewDropdownOptions(branchBUniqueOptions);
+  if (branchBNewProductsMap.size > 0) {
+    const newPayloads = Array.from(branchBNewProductsMap.values());
+    await prisma.product.createMany({
+      data: newPayloads,
+      skipDuplicates: true,
+    });
+    const createdProds = await prisma.product.findMany({
+      where: {
+        userId,
+        masterSku: { in: newPayloads.map((p) => p.masterSku) },
+      },
+    });
+    updatedProducts.push(...createdProds);
+  }
+
+  await Promise.all([
+    flushBulkProductUpdates(branchBPendingUpdates),
+    flushNewDropdownOptions(branchBUniqueOptions),
+  ]);
   console.log(
     `[importProductsFromExcel:BranchB] rows=${rows.length - dataStartRow}, updated=${updatedCount}, imported=${importedCount}, elapsed=${Date.now() - branchBStartMs}ms`
   );
