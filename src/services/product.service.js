@@ -590,6 +590,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   let colIndexAsin = -1;
   let colIndexMyntraSku = -1;
   let colIndexFsnCode = -1;
+  let colIndexAmazon = -1;
+  let colIndexMyntraFlag = -1;
+  let colIndexFlipkartFlag = -1;
   let colIndexActive = -1;
 
   headerRow.forEach((cellVal, idx) => {
@@ -764,13 +767,24 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       colIndexAsin = idx;
     }
 
+    // Marketplace Yes/No flag columns
+    if (clean === "amazon") {
+      colIndexAmazon = idx;
+    }
+    if (clean === "myntra") {
+      colIndexMyntraFlag = idx;
+    }
+    if (clean === "flipkart") {
+      colIndexFlipkartFlag = idx;
+    }
+
     // Myntra SKU column match
-    if (clean === "myntrasku" || clean === "myntra") {
+    if (clean === "myntrasku") {
       colIndexMyntraSku = idx;
     }
 
     // FSN Code column match
-    if (clean === "fsncode" || clean === "fsn" || clean === "flipkart" || clean === "flipkart") {
+    if (clean === "fsncode" || clean === "fsn") {
       colIndexFsnCode = idx;
     }
 
@@ -821,6 +835,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     colIndexAsin,
     colIndexMyntraSku,
     colIndexFsnCode,
+    colIndexAmazon,
+    colIndexMyntraFlag,
+    colIndexFlipkartFlag,
     colIndexActive,
   ]);
 
@@ -1137,6 +1154,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     const pendingNewVariantsList = [];
     const newProductKeysNeedingSync = new Set();
     const pendingAsinImports = new Map();
+    const pendingMyntraImports = new Map();
+    const pendingFlipkartImports = new Map();
     const uniqueOptionValues = {
       category: new Set(),
       brand: new Set(),
@@ -1236,7 +1255,11 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const brand = colIndexBrand !== -1 ? String(row[colIndexBrand] || "").trim() : "";
       const unit = colIndexUnit !== -1 ? String(row[colIndexUnit] || "").trim() : "";
       const color = colIndexColor !== -1 ? String(row[colIndexColor] || "").trim() : "";
-      const size = colIndexSize !== -1 ? String(row[colIndexSize] || "").trim() : "";
+      const rawSize = colIndexSize !== -1 ? String(row[colIndexSize] || "").trim() : "";
+      const sizeTokens = rawSize
+        ? rawSize.split(",").map((s) => s.trim()).filter(Boolean)
+        : [""];
+      const baseVariantSku = variantSku;
       const gender = colIndexGender !== -1 ? String(row[colIndexGender] || "").trim() : "";
       const hsnCode = colIndexHsnCode !== -1 ? String(row[colIndexHsnCode] || "").trim() : "";
       const description = colIndexDescription !== -1 ? String(row[colIndexDescription] || "").trim() : "";
@@ -1266,6 +1289,32 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const myntraSku = colIndexMyntraSku !== -1 ? String(row[colIndexMyntraSku] || "").trim() : "";
       const fsnCode = colIndexFsnCode !== -1 ? String(row[colIndexFsnCode] || "").trim() : "";
       const rackAddress = colIndexRack !== -1 ? String(row[colIndexRack] || "").trim() : "";
+
+      // Auto-detect marketplace from filled ASIN / Myntra SKU / FSN Code OR Yes/No columns (Amazon, Myntra, Flipkart)
+      const isYesFlag = (colIdx) =>
+        colIdx !== -1 && ["yes", "true", "1", "y"].includes(String(row[colIdx] || "").trim().toLowerCase());
+      const detectedMps = [];
+      if (asin || isYesFlag(colIndexAmazon)) detectedMps.push("Amazon");
+      if (myntraSku || isYesFlag(colIndexMyntraFlag)) detectedMps.push("Myntra");
+      if (fsnCode || isYesFlag(colIndexFlipkartFlag)) detectedMps.push("Flipkart");
+      const effectiveMarketplace =
+        marketplace && marketplace.toLowerCase() !== "all"
+          ? marketplace
+          : detectedMps.length > 0
+            ? detectedMps.join(", ")
+            : marketplace || "";
+
+      for (const size of sizeTokens) {
+        let rowVariantSku = baseVariantSku;
+        if (rowVariantSku && sizeTokens.length > 1 && size) {
+          if (!rowVariantSku.toLowerCase().endsWith(`-${size.toLowerCase()}`)) {
+            rowVariantSku = `${rowVariantSku}-${size}`;
+          }
+        } else if (!rowVariantSku && (color || size)) {
+          rowVariantSku = [masterSku, color, size].filter(Boolean).join("-");
+        }
+
+        const variantSku = rowVariantSku;
 
       try {
         // O(1) lookup from prefetched variants map (only when variantSku is provided)
@@ -1451,7 +1500,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             gender,
             hsnCode,
             description,
-            marketplace,
+            marketplace: effectiveMarketplace,
             referenceParty,
             gstRate,
             cost,
@@ -1498,7 +1547,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             gender,
             hsnCode,
             description,
-            marketplace,
+            marketplace: effectiveMarketplace,
             referenceParty,
             gstRate,
             cost,
@@ -1554,7 +1603,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               gender: gender || null,
               hsnCode: hsnCode || null,
               description: description || null,
-              marketplace: marketplace || "All",
+              marketplace: effectiveMarketplace || "All",
               referenceParty: referenceParty || null,
               gstRate: gstRate || null,
               productCost: cost || openingRate || 0,
@@ -1586,6 +1635,20 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           } else if (product._isNew) {
             const np = pendingNewProductsMap.get(product.__newKey);
             if (np) {
+              if (effectiveMarketplace) {
+                const curMps = String(np.data.marketplace || "")
+                  .split(",")
+                  .map((s) => s.trim())
+                  .filter((s) => s && s.toLowerCase() !== "all");
+                for (const mp of effectiveMarketplace.split(",").map((s) => s.trim()).filter(Boolean)) {
+                  if (mp.toLowerCase() !== "all" && !curMps.includes(mp)) {
+                    curMps.push(mp);
+                  }
+                }
+                if (curMps.length > 0) {
+                  np.data.marketplace = curMps.join(", ");
+                }
+              }
               if (color && !np.data.colors.includes(color)) np.data.colors.push(color);
               if (size) {
                 const szArr = np.data.sizeList
@@ -1683,13 +1746,28 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           importedCount++;
         }
 
-        // Stage ASIN to AsinImport for bulk sync after loop
+        // Stage ASIN, Myntra SKU & FSN Code to their respective import tables for bulk sync after loop
         if (asin && asin.trim()) {
           pendingAsinImports.set(asin.trim().toLowerCase(), {
             asin: asin.trim(),
-            sku: variantSku,
+            sku: variantSku || masterSku,
             rackAddress: rackAddress || null,
             generateBarcode: "No",
+          });
+        }
+        if (myntraSku && myntraSku.trim()) {
+          pendingMyntraImports.set(myntraSku.trim().toLowerCase(), {
+            myntraSku: myntraSku.trim(),
+            sellerSku: variantSku || masterSku,
+            rackAddress: rackAddress || null,
+            generateBarcode: "No",
+          });
+        }
+        if (fsnCode && fsnCode.trim()) {
+          pendingFlipkartImports.set(fsnCode.trim().toLowerCase(), {
+            fsn: fsnCode.trim(),
+            sku: variantSku || masterSku,
+            rackAddress: rackAddress || null,
           });
         }
 
@@ -1714,6 +1792,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
         }
       } catch (rowErr) {
         errors.push({ row: rowNum + 1, variantSku, error: rowErr.message });
+      }
       }
     }
 
@@ -1942,6 +2021,125 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
         }
       } catch (asinErr) {
         console.error("Failed to bulk sync imported ASINs to AsinImport:", asinErr);
+      }
+    }
+
+    // Flush Myntra imports in bulk (1 findMany + 1 bulk UPDATE + 1 createMany)
+    if (pendingMyntraImports.size > 0) {
+      try {
+        const existingMyntras = await prisma.myntraImport.findMany({
+          where: { userId },
+          select: { id: true, myntraSku: true, sellerSku: true, rackAddress: true },
+        });
+        const existingMyntraMap = new Map();
+        for (const row of existingMyntras) {
+          if (row.myntraSku) existingMyntraMap.set(row.myntraSku.trim().toLowerCase(), row);
+        }
+
+        const myntraUpdateIds = [];
+        const myntraUpdateSkus = [];
+        const myntraUpdateRacks = [];
+        const myntraCreateRows = [];
+
+        for (const [key, item] of pendingMyntraImports.entries()) {
+          const ex = existingMyntraMap.get(key);
+          if (ex) {
+            const nextSellerSku = item.sellerSku || ex.sellerSku || "";
+            const nextRack = item.rackAddress !== null ? item.rackAddress : ex.rackAddress;
+            if (nextSellerSku !== (ex.sellerSku || "") || (nextRack ?? null) !== (ex.rackAddress ?? null)) {
+              myntraUpdateIds.push(ex.id);
+              myntraUpdateSkus.push(nextSellerSku);
+              myntraUpdateRacks.push(nextRack ?? null);
+            }
+          } else {
+            myntraCreateRows.push({
+              userId,
+              myntraSku: item.myntraSku,
+              sellerSku: item.sellerSku || item.myntraSku,
+              rackAddress: item.rackAddress || null,
+              generateBarcode: item.generateBarcode || "No",
+            });
+          }
+        }
+
+        if (myntraUpdateIds.length > 0) {
+          await prisma.$executeRaw`
+            UPDATE "MyntraImport" AS mi
+            SET
+              "sellerSku" = v.seller_sku,
+              "rackAddress" = v.rack_address,
+              "updatedAt" = NOW()
+            FROM unnest(${myntraUpdateIds}::text[], ${myntraUpdateSkus}::text[], ${myntraUpdateRacks}::text[]) AS v(id, seller_sku, rack_address)
+            WHERE mi."id" = v.id
+          `;
+        }
+        if (myntraCreateRows.length > 0) {
+          await prisma.myntraImport.createMany({
+            data: myntraCreateRows,
+            skipDuplicates: true,
+          });
+        }
+      } catch (myntraErr) {
+        console.error("Failed to bulk sync imported Myntra SKUs to MyntraImport:", myntraErr);
+      }
+    }
+
+    // Flush Flipkart imports in bulk (1 findMany + 1 bulk UPDATE + 1 createMany)
+    if (pendingFlipkartImports.size > 0) {
+      try {
+        const existingFlipkarts = await prisma.flipkartImport.findMany({
+          where: { userId },
+          select: { id: true, fsn: true, sku: true, rackAddress: true },
+        });
+        const existingFlipkartMap = new Map();
+        for (const row of existingFlipkarts) {
+          if (row.fsn) existingFlipkartMap.set(row.fsn.trim().toLowerCase(), row);
+        }
+
+        const fkUpdateIds = [];
+        const fkUpdateSkus = [];
+        const fkUpdateRacks = [];
+        const fkCreateRows = [];
+
+        for (const [key, item] of pendingFlipkartImports.entries()) {
+          const ex = existingFlipkartMap.get(key);
+          if (ex) {
+            const nextSku = item.sku || ex.sku || "";
+            const nextRack = item.rackAddress !== null ? item.rackAddress : ex.rackAddress;
+            if (nextSku !== (ex.sku || "") || (nextRack ?? null) !== (ex.rackAddress ?? null)) {
+              fkUpdateIds.push(ex.id);
+              fkUpdateSkus.push(nextSku);
+              fkUpdateRacks.push(nextRack ?? null);
+            }
+          } else {
+            fkCreateRows.push({
+              userId,
+              fsn: item.fsn,
+              sku: item.sku || item.fsn,
+              rackAddress: item.rackAddress || null,
+            });
+          }
+        }
+
+        if (fkUpdateIds.length > 0) {
+          await prisma.$executeRaw`
+            UPDATE "FlipkartImport" AS fi
+            SET
+              "sku" = v.sku,
+              "rackAddress" = v.rack_address,
+              "updatedAt" = NOW()
+            FROM unnest(${fkUpdateIds}::text[], ${fkUpdateSkus}::text[], ${fkUpdateRacks}::text[]) AS v(id, sku, rack_address)
+            WHERE fi."id" = v.id
+          `;
+        }
+        if (fkCreateRows.length > 0) {
+          await prisma.flipkartImport.createMany({
+            data: fkCreateRows,
+            skipDuplicates: true,
+          });
+        }
+      } catch (fkErr) {
+        console.error("Failed to bulk sync imported FSNs to FlipkartImport:", fkErr);
       }
     }
 
