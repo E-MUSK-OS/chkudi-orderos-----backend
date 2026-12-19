@@ -149,7 +149,7 @@ async function callMyntraPartnerApi(
   const buildHeaders = (token) => ({
     "Content-Type": "application/json",
     access_token: token,
-    "x-partner-store": "Myntra",
+    "x-partner-store": "MYNTRA",
     ...(connCtx.mockingPartnerName
       ? { "mocking-partner-name": connCtx.mockingPartnerName }
       : {}),
@@ -163,7 +163,7 @@ async function callMyntraPartnerApi(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
 
-  if (res.status === 401 && connCtx.refreshToken) {
+  if ((res.status === 401 || res.status === 477) && connCtx.refreshToken) {
     const newToken = await refreshMyntraToken(connCtx);
     connCtx.accessToken = newToken;
     res = await fetch(url, {
@@ -198,7 +198,7 @@ async function callMyntraPartnerApi(
 async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
   const buildHeaders = (token) => ({
     access_token: token,
-    "x-partner-store": "Myntra",
+    "x-partner-store": "MYNTRA",
     ...(connCtx.mockingPartnerName
       ? { "mocking-partner-name": connCtx.mockingPartnerName }
       : {}),
@@ -210,7 +210,7 @@ async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
     headers: buildHeaders(connCtx.accessToken),
   });
 
-  if (res.status === 401 && connCtx.refreshToken) {
+  if ((res.status === 401 || res.status === 477) && connCtx.refreshToken) {
     const newToken = await refreshMyntraToken(connCtx);
     connCtx.accessToken = newToken;
     res = await fetch(url, {
@@ -292,8 +292,8 @@ export const upsertMyntraOrderFromPayload = async (
     ...(payload && typeof payload === "object" ? payload : {}),
   };
 
-  // Never downgrade an order that was already moved to PICKING or TRANSIT back to OPEN
-  const statusRank = { OPEN: 1, PRIORITY: 1, PICKING: 2, TRANSIT: 3 };
+  // Never downgrade an order across OPEN/PRIORITY -> PICKING -> DISPATCH -> TRANSIT
+  const statusRank = { OPEN: 1, PRIORITY: 1, PICKING: 2, DISPATCH: 3, TRANSIT: 4 };
   let resolvedStatus = fields.status;
   if (
     existingRow &&
@@ -405,7 +405,7 @@ export const triggerMyntraMockOrderService = async (
     warehouse = "WH1",
     webhookUrl,
     webhookHeaders = {},
-    processingTime = 10,
+    processingTime = 0,
     marketplaceAccountId = null,
     tagLoopRequired,
   }
@@ -513,6 +513,47 @@ export const listMyntraOrdersService = async (
   const cleanSearch = String(search || "").trim();
   const cleanStatus = String(status || "").trim().toUpperCase();
 
+  let connCtx = null;
+  try {
+    connCtx = await getValidMyntraConnection(userId);
+  } catch {
+    connCtx = null;
+  }
+
+  // Pull live order list from Myntra getOrderList when available
+  if (connCtx && safePage === 1 && !cleanSearch) {
+    try {
+      const endDate = new Date().toISOString().slice(0, 10);
+      const startDate = new Date(Date.now() - 14 * 24 * 60 * 60 * 1000)
+        .toISOString()
+        .slice(0, 10);
+      const listRes = await callMyntraPartnerApi(
+        connCtx,
+        "GET",
+        `/partner/v4/order/getOrderList?page=0&startDate=${startDate}&endDate=${endDate}`
+      ).catch(() => null);
+      const liveItems = Array.isArray(listRes?.orders)
+        ? listRes.orders
+        : Array.isArray(listRes?.data)
+          ? listRes.data
+          : Array.isArray(listRes)
+            ? listRes
+            : [];
+      for (const item of liveItems) {
+        if (item && (item.sellerOrderId || item.orderId)) {
+          await upsertMyntraOrderFromPayload(
+            userId,
+            connCtx.account.id,
+            item,
+            "LIVE_MYNTRA_ORDER_LIST"
+          ).catch(() => {});
+        }
+      }
+    } catch {
+      // Ignore if stage mock server does not populate getOrderList
+    }
+  }
+
   const where = {
     userId,
     ...(cleanStatus && cleanStatus !== "ALL" ? { status: cleanStatus } : {}),
@@ -573,6 +614,7 @@ export const listMyntraOrdersService = async (
     orders: orders.map((row) => ({
       ...row,
       tagLoopRequired: isOrderTagLoopRequired(row.rawPayload),
+      assignedTag: row.rawPayload?.assignedTag || null,
     })),
     total,
     page: safePage,
@@ -1025,7 +1067,7 @@ export const updateMyntraOrdersStatusService = async (
   userId,
   { sellerOrderIds = [], targetStatus }
 ) => {
-  const allowed = ["OPEN", "PRIORITY", "PICKING", "TRANSIT"];
+  const allowed = ["OPEN", "PRIORITY", "PICKING", "DISPATCH", "TRANSIT"];
   const cleanStatus = String(targetStatus || "").trim().toUpperCase();
   if (!allowed.includes(cleanStatus)) {
     throw new Error(`Invalid targetStatus: ${targetStatus}`);
@@ -1048,63 +1090,103 @@ export const updateMyntraOrdersStatusService = async (
 
   if (cleanStatus === "TRANSIT") {
     const connCtx = await getValidMyntraConnection(userId);
+
     for (const ord of existingOrders) {
-      const lineEntries = Array.isArray(ord.orderLineIds)
-        ? ord.orderLineIds
-            .map((l) => ({
-              orderLineId: l?.orderLineId || l?.id,
-              sellerOrderId: ord.sellerOrderId,
-            }))
-            .filter((l) => l.orderLineId)
-        : [];
+      let trackingNumber = ord.trackingNumber || null;
 
-      const resolvedWarehouse =
-        (Array.isArray(ord.orderLineIds) && ord.orderLineIds[0]?.warehouse) ||
-        ord.warehouse ||
-        "WH1";
-
-      if (!ord.packetId && lineEntries.length > 0) {
-        await callMyntraPartnerApi(
-          connCtx,
-          "PUT",
-          "/partner/v4/order/readyToDispatch",
-          {
-            warehouse: resolvedWarehouse,
-            orderLineEntries: lineEntries,
+      if (!trackingNumber) {
+        try {
+          const fresh = await callMyntraPartnerApi(
+            connCtx,
+            "GET",
+            `/partner/v4/order/${encodeURIComponent(ord.sellerOrderId)}`
+          );
+          const extracted = extractOrderFields(fresh);
+          trackingNumber = extracted.trackingNumber || null;
+          if (extracted.packetId || trackingNumber) {
+            await prisma.myntraOrder.update({
+              where: { id: ord.id },
+              data: {
+                ...(extracted.packetId ? { packetId: extracted.packetId } : {}),
+                ...(trackingNumber ? { trackingNumber } : {}),
+              },
+            });
           }
-        );
+        } catch {
+          // ignore refresh error
+        }
       }
-      if (ord.trackingNumber) {
+
+      if (!trackingNumber) {
+        const err = new Error(
+          `[Myntra ReadyToShip] Tracking number is missing for ${ord.sellerOrderId}. Please complete Dispatch (RTD) first.`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
+
+      try {
         await callMyntraPartnerApi(
           connCtx,
           "PUT",
-          `/partner/v4/trackingNumber/${encodeURIComponent(ord.trackingNumber)}/readyToShip`
+          `/partner/v4/trackingNumber/${encodeURIComponent(trackingNumber)}/readyToShip`
         );
+      } catch (e) {
+        e.message = `[Myntra ReadyToShip] ${e.message}`;
+        throw e;
       }
     }
   }
 
-  // Sync to Myntra Partner API strictly before updating DB
+  // Sync to Myntra Partner API strictly before updating DB for PICKING (Accept only)
   if (cleanStatus === "PICKING") {
     const connCtx = await getValidMyntraConnection(userId);
     const formattedTime = new Date().toISOString().replace("T", " ").slice(0, 19);
 
     for (const ord of existingOrders) {
-      const lineEntries = Array.isArray(ord.orderLineIds)
-        ? ord.orderLineIds
-            .map((l) => ({
-              orderLineId: l?.orderLineId || l?.id,
-              sellerOrderId: ord.sellerOrderId,
-            }))
-            .filter((l) => l.orderLineId)
-        : [];
+      let rawLines = Array.isArray(ord.orderLineIds) ? ord.orderLineIds : [];
+      const buildAcceptLines = (lines) =>
+        lines
+          .filter((l) => {
+            const lineId = l?.orderLineId || l?.id;
+            const code = String(l?.status_code || "").toUpperCase();
+            return lineId && (!code || code === "AP");
+          })
+          .map((l) => ({ orderLineId: l?.orderLineId || l?.id }));
+
+      let acceptLines = buildAcceptLines(rawLines);
+
+      if (acceptLines.length === 0) {
+        const fresh = await callMyntraPartnerApi(
+          connCtx,
+          "GET",
+          `/partner/v4/order/${encodeURIComponent(ord.sellerOrderId)}`
+        );
+        const extracted = extractOrderFields(fresh);
+        if (Array.isArray(extracted.orderLineIds) && extracted.orderLineIds.length > 0) {
+          rawLines = extracted.orderLineIds;
+          acceptLines = buildAcceptLines(rawLines);
+          await prisma.myntraOrder.update({
+            where: { id: ord.id },
+            data: { orderLineIds: extracted.orderLineIds },
+          });
+        }
+      }
+
+      if (acceptLines.length === 0) {
+        const err = new Error(
+          `[Myntra Accept] No eligible orderLineId found for ${ord.sellerOrderId} to accept on Myntra.`
+        );
+        err.statusCode = 400;
+        throw err;
+      }
 
       const resolvedWarehouse =
-        (Array.isArray(ord.orderLineIds) && ord.orderLineIds[0]?.warehouse) ||
+        (rawLines.length > 0 && rawLines[0]?.warehouse) ||
         ord.warehouse ||
         "WH1";
 
-      if (lineEntries.length > 0) {
+      try {
         await callMyntraPartnerApi(
           connCtx,
           "PUT",
@@ -1112,11 +1194,12 @@ export const updateMyntraOrdersStatusService = async (
           {
             eventTime: formattedTime,
             warehouse: resolvedWarehouse,
-            orderLineEntries: lineEntries.map((l) => ({
-              orderLineId: l.orderLineId,
-            })),
+            orderLineEntries: acceptLines,
           }
         );
+      } catch (e) {
+        e.message = `[Myntra Accept] ${e.message}`;
+        throw e;
       }
     }
   }
@@ -1125,7 +1208,7 @@ export const updateMyntraOrdersStatusService = async (
     where: { userId, sellerOrderId: { in: cleanIds } },
     data: {
       status: cleanStatus,
-      ...(cleanStatus === "PICKING" || cleanStatus === "TRANSIT"
+      ...(cleanStatus === "PICKING" || cleanStatus === "DISPATCH" || cleanStatus === "TRANSIT"
         ? { onHold: false }
         : {}),
     },
@@ -1187,64 +1270,30 @@ export const processMyntraPickingService = async (
     }
   }
 
-  // Strict Myntra API sync: Accept + ReadyToDispatch + Refresh Packet/Tracking
+  // Strict Myntra API sync for Move to Dispatch: Ready to Dispatch (RTD) + Refresh Packet/Tracking
   const myntraSyncedMap = new Map();
   for (const order of preOrders) {
     let packetId = order.packetId || null;
     let trackingNumber = order.trackingNumber || null;
+    let updatedLineIds = null;
 
-    const rawLines = Array.isArray(order.orderLineIds) ? order.orderLineIds : [];
-    const acceptLines = rawLines
-      .filter((l) => {
-        const lineId = l?.orderLineId || l?.id;
-        const code = String(l?.status_code || "").toUpperCase();
-        return lineId && (!code || code === "AP");
-      })
-      .map((l) => ({ orderLineId: l?.orderLineId || l?.id }));
+    let rawLines = Array.isArray(order.orderLineIds) ? order.orderLineIds : [];
+    const buildRtdLines = (lines) =>
+      lines
+        .filter((l) => {
+          const lineId = l?.orderLineId || l?.id;
+          const code = String(l?.status_code || "").toUpperCase();
+          return lineId && code !== "PK" && code !== "SH";
+        })
+        .map((l) => ({
+          sellerOrderId: String(order.sellerOrderId).trim(),
+          orderLineId: String(l?.orderLineId || l?.id || "").trim(),
+        }))
+        .filter((l) => l.orderLineId);
 
-    const rtdLines = rawLines
-      .filter((l) => {
-        const lineId = l?.orderLineId || l?.id;
-        const code = String(l?.status_code || "").toUpperCase();
-        return lineId && !packetId && code !== "PK" && code !== "SH";
-      })
-      .map((l) => ({
-        orderLineId: l?.orderLineId || l?.id,
-        sellerOrderId: order.sellerOrderId,
-      }));
+    let rtdLines = buildRtdLines(rawLines);
 
-    const resolvedWarehouse =
-      (rawLines.length > 0 && rawLines[0]?.warehouse) ||
-      order.warehouse ||
-      "WH1";
-
-    if (acceptLines.length > 0) {
-      const eventTime = new Date().toISOString().slice(0, 19).replace("T", " ");
-      await callMyntraPartnerApi(
-        connCtx,
-        "PUT",
-        `/partner/v4/order/${encodeURIComponent(order.sellerOrderId)}/accept`,
-        {
-          eventTime,
-          warehouse: resolvedWarehouse,
-          orderLineEntries: acceptLines,
-        }
-      );
-    }
-
-    if (rtdLines.length > 0) {
-      await callMyntraPartnerApi(
-        connCtx,
-        "PUT",
-        "/partner/v4/order/readyToDispatch",
-        {
-          warehouse: resolvedWarehouse,
-          orderLineEntries: rtdLines,
-        }
-      );
-    }
-
-    if (!packetId) {
+    if (rtdLines.length === 0) {
       const fresh = await callMyntraPartnerApi(
         connCtx,
         "GET",
@@ -1253,9 +1302,65 @@ export const processMyntraPickingService = async (
       const extracted = extractOrderFields(fresh);
       packetId = extracted.packetId || packetId;
       trackingNumber = extracted.trackingNumber || trackingNumber;
+      if (Array.isArray(extracted.orderLineIds) && extracted.orderLineIds.length > 0) {
+        rawLines = extracted.orderLineIds;
+        updatedLineIds = extracted.orderLineIds;
+        rtdLines = buildRtdLines(rawLines);
+      }
     }
 
-    myntraSyncedMap.set(order.sellerOrderId, { packetId, trackingNumber });
+    if (rtdLines.length === 0) {
+      const err = new Error(
+        `[Myntra ReadyToDispatch] No eligible orderLineId found for ${order.sellerOrderId} to send to Myntra.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const resolvedWarehouse =
+      (rawLines.length > 0 && rawLines[0]?.warehouse) ||
+      order.warehouse ||
+      "WH1";
+
+    const rtdPayload = {
+      warehouse: resolvedWarehouse,
+      orderLineEntries: rtdLines,
+    };
+    console.log("[Myntra ReadyToDispatch] Request:", JSON.stringify(rtdPayload));
+    try {
+      const rtdRes = await callMyntraPartnerApi(
+        connCtx,
+        "PUT",
+        "/partner/v4/order/readyToDispatch",
+        rtdPayload
+      );
+      const extractedRtd = extractOrderFields(rtdRes);
+      packetId = extractedRtd.packetId || packetId;
+      trackingNumber = extractedRtd.trackingNumber || trackingNumber;
+    } catch (e) {
+      e.message = `[Myntra ReadyToDispatch] ${e.message}`;
+      throw e;
+    }
+
+    try {
+      const fresh = await callMyntraPartnerApi(
+        connCtx,
+        "GET",
+        `/partner/v4/order/${encodeURIComponent(order.sellerOrderId)}`
+      );
+      const extracted = extractOrderFields(fresh);
+      packetId = extracted.packetId || packetId;
+      trackingNumber = extracted.trackingNumber || trackingNumber;
+      updatedLineIds = extracted.orderLineIds || null;
+    } catch {
+      // Keep existing order fields if post-RTD GET refresh is unavailable
+    }
+
+    myntraSyncedMap.set(order.sellerOrderId, {
+      packetId,
+      trackingNumber,
+      orderLineIds: updatedLineIds,
+    });
   }
 
   const now = new Date();
@@ -1313,10 +1418,11 @@ export const processMyntraPickingService = async (
       await tx.myntraOrder.update({
         where: { id: ord.id },
         data: {
-          status: "PICKING",
+          status: "DISPATCH",
           onHold: false,
           ...(synced.packetId ? { packetId: synced.packetId } : {}),
           ...(synced.trackingNumber ? { trackingNumber: synced.trackingNumber } : {}),
+          ...(synced.orderLineIds ? { orderLineIds: synced.orderLineIds } : {}),
           rawPayload: {
             ...prevRaw,
             ...(assignedTagList.length > 0
@@ -1477,4 +1583,387 @@ export const fetchMyntraDocumentsService = async (
   );
 
   return { orders: results };
+};
+
+export const handleMyntraOutboundOrderCreateService = async (
+  sellerOrderId,
+  payload = {},
+  queryUserId = null
+) => {
+  const cleanId = String(
+    sellerOrderId || payload?.sellerOrderId || payload?.orderId || ""
+  ).trim();
+  const target = await resolveWebhookTargetAccount(
+    { ...payload, sellerOrderId: cleanId },
+    queryUserId
+  );
+  if (!target) {
+    return { stored: false, reason: "No matching connected Myntra account found." };
+  }
+
+  const hasOrderDetails =
+    payload &&
+    (Array.isArray(payload.orderLineEntries) ||
+      Array.isArray(payload.orderLines) ||
+      Array.isArray(payload.skus) ||
+      payload.sku);
+
+  if (!hasOrderDetails && cleanId) {
+    try {
+      const saved = await fetchMyntraOrderByIdService(
+        target.userId,
+        cleanId,
+        target.marketplaceAccountId
+      );
+      try {
+        getIO().to(`user:${target.userId}`).emit("myntra:orderReceived", saved);
+      } catch {
+        // ignore
+      }
+      return { stored: Boolean(saved), eventType: "order-create", order: saved };
+    } catch {
+      // Fall through to webhook payload upsert
+    }
+  }
+
+  return handleMyntraWebhookService(
+    "order-create",
+    { ...payload, ...(cleanId ? { sellerOrderId: cleanId } : {}) },
+    queryUserId
+  );
+};
+
+export const handleMyntraOutboundPacketEventService = async (
+  packetId,
+  eventType,
+  payload = {},
+  queryUserId = null
+) => {
+  const cleanPacketId = String(packetId || "").trim();
+  const eventLower = String(eventType || "").trim().toLowerCase();
+  const target = await resolveWebhookTargetAccount(payload, queryUserId);
+  if (!target) {
+    return { stored: false, reason: "No matching connected Myntra account found." };
+  }
+
+  const existing = cleanPacketId
+    ? await prisma.myntraOrder.findFirst({
+        where: { userId: target.userId, packetId: cleanPacketId },
+      })
+    : null;
+
+  if (existing) {
+    const prevRaw =
+      existing.rawPayload && typeof existing.rawPayload === "object"
+        ? existing.rawPayload
+        : {};
+    const nextStatus =
+      eventLower === "shipped" || eventLower === "delivered"
+        ? "TRANSIT"
+        : existing.status;
+    const updated = await prisma.myntraOrder.update({
+      where: { id: existing.id },
+      data: {
+        status: nextStatus,
+        lastWebhookEvent: eventLower,
+        rawPayload: {
+          ...prevRaw,
+          lastPacketEvent: eventLower,
+          lastPacketPayload: payload,
+        },
+      },
+    });
+    try {
+      getIO().to(`user:${target.userId}`).emit("myntra:orderUpdated", updated);
+    } catch {
+      // ignore
+    }
+    return { stored: true, eventType: eventLower, order: updated };
+  }
+
+  if (payload?.sellerOrderId) {
+    return handleMyntraWebhookService(eventLower, payload, queryUserId);
+  }
+
+  return { stored: false, eventType: eventLower, packetId: cleanPacketId };
+};
+
+export const handleMyntraOutboundReturnEventService = async (
+  idOrReturnId,
+  eventType,
+  payload = {},
+  queryUserId = null
+) => {
+  const cleanId = String(idOrReturnId || "").trim();
+  const target = await resolveWebhookTargetAccount(payload, queryUserId);
+  if (!target) {
+    return { stored: false, reason: "No matching connected Myntra account found." };
+  }
+
+  const cleanPacketId = cleanId.startsWith("cou_")
+    ? cleanId.slice(4)
+    : String(payload?.packetId || "").trim();
+  const sellerOrderId = String(payload?.sellerOrderId || "").trim();
+
+  const existing = await prisma.myntraOrder.findFirst({
+    where: {
+      userId: target.userId,
+      OR: [
+        ...(sellerOrderId ? [{ sellerOrderId }] : []),
+        ...(cleanPacketId ? [{ packetId: cleanPacketId }] : []),
+      ],
+    },
+  });
+
+  if (existing) {
+    const prevRaw =
+      existing.rawPayload && typeof existing.rawPayload === "object"
+        ? existing.rawPayload
+        : {};
+    const updated = await prisma.myntraOrder.update({
+      where: { id: existing.id },
+      data: {
+        lastWebhookEvent: eventType,
+        rawPayload: {
+          ...prevRaw,
+          lastReturnId: cleanId,
+          lastReturnEvent: eventType,
+          lastReturnPayload: payload,
+        },
+      },
+    });
+    try {
+      getIO().to(`user:${target.userId}`).emit("myntra:orderUpdated", updated);
+    } catch {
+      // ignore
+    }
+    return { stored: true, eventType, returnId: cleanId, order: updated };
+  }
+
+  return { stored: false, eventType, returnId: cleanId };
+};
+
+export const handleMyntraOutboundDownloadInvoiceService = async (
+  packetId,
+  queryUserId = null
+) => {
+  const cleanPacketId = String(packetId || "").trim();
+  const target = await resolveWebhookTargetAccount({}, queryUserId);
+  if (!target) {
+    throw new Error("No matching connected Myntra account found.");
+  }
+  const connCtx = await getValidMyntraConnection(
+    target.userId,
+    target.marketplaceAccountId
+  );
+  return callMyntraPartnerApiRaw(
+    connCtx,
+    "GET",
+    `/partner/v4/packet/${encodeURIComponent(cleanPacketId)}/getDocument?type=invoice`
+  );
+};
+
+// ==================================================================================
+// =========== COMPLETE MYNTRA PARTNER V4 COVERAGE (RETURNS / STORES / REPORTS) =====
+// ==================================================================================
+
+export const updateMyntraDiscountLegacyService = async (
+  userId,
+  { payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(connCtx, "PUT", "/partner/v4/discount/update", payload);
+};
+
+export const updateMyntraOrderAssignmentService = async (
+  userId,
+  { sellerOrderId, payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "PUT",
+    `/partner/v4/order/${encodeURIComponent(sellerOrderId)}/assignmentUpdate`,
+    payload
+  );
+};
+
+export const updateMyntraOrderEventService = async (
+  userId,
+  { sellerOrderId, eventType, payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "PUT",
+    `/partner/v4/order/${encodeURIComponent(sellerOrderId)}/${encodeURIComponent(eventType)}`,
+    payload
+  );
+};
+
+export const getMyntraOrderListService = async (
+  userId,
+  { page = 0, statusCode, startDate, endDate, marketplaceAccountId = null } = {}
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const qs = new URLSearchParams();
+  if (page !== undefined && page !== null) qs.set("page", String(page));
+  if (statusCode) qs.set("statusCode", String(statusCode));
+  if (startDate) qs.set("startDate", String(startDate));
+  if (endDate) qs.set("endDate", String(endDate));
+  const query = qs.toString();
+  return callMyntraPartnerApi(
+    connCtx,
+    "GET",
+    `/partner/v4/order/getOrderList${query ? `?${query}` : ""}`
+  );
+};
+
+export const uploadMyntraCreditNoteService = async (
+  userId,
+  { payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "POST",
+    "/partner/v4/returns/creditNote/upload",
+    payload
+  );
+};
+
+export const downloadMyntraCreditNoteService = async (
+  userId,
+  { payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "POST",
+    "/partner/v4/returns/creditNote/download",
+    payload
+  );
+};
+
+export const searchMyntraReturnReconService = async (
+  userId,
+  { payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "POST",
+    "/partner/v4/returns/returnRecon",
+    payload
+  );
+};
+
+export const getMyntraPacketCreditNoteDetailsService = async (
+  userId,
+  { packetId, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "GET",
+    `/partner/v4/packet/${encodeURIComponent(packetId)}/creditNoteDetails`
+  );
+};
+
+export const getMyntraReturnCreditNoteDetailsService = async (
+  userId,
+  { returnId, usePlural = true, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const seg = usePlural ? "returns" : "return";
+  return callMyntraPartnerApi(
+    connCtx,
+    "GET",
+    `/partner/v4/${seg}/${encodeURIComponent(returnId)}/creditNoteDetails`
+  );
+};
+
+export const updateMyntraStoreStatusService = async (
+  userId,
+  { payload = {}, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "POST",
+    "/partner/v4/stores/update_status",
+    payload
+  );
+};
+
+export const fetchMyntraStoreJobStatusService = async (
+  userId,
+  { payload = {}, version = "v4", marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const prefix = version === "v3" ? "/partner/v3" : "/partner/v4";
+  return callMyntraPartnerApi(connCtx, "POST", `${prefix}/stores/fetch_status`, payload);
+};
+
+export const fetchMyntraStoreWhStatusService = async (
+  userId,
+  { version = "v4", marketplaceAccountId = null } = {}
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const path =
+    version === "v3"
+      ? "/partner/v3/stores/fetch_status/"
+      : "/partner/v4/stores/fetch_wh_status";
+  return callMyntraPartnerApi(connCtx, "GET", path);
+};
+
+export const fetchMyntraPaymentReportService = async (
+  userId,
+  { reportType, payload = {}, usePlural = true, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const seg = usePlural ? "reports" : "report";
+  return callMyntraPartnerApi(
+    connCtx,
+    "POST",
+    `/partner/v4/payments/${seg}/${encodeURIComponent(reportType)}`,
+    payload
+  );
+};
+
+export const getMyntraPaymentHistoryService = async (
+  userId,
+  {
+    paymentMethod,
+    fromDate,
+    toDate,
+    pageNo = 0,
+    pageSize = 20,
+    marketplaceAccountId = null,
+  }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  const qs = new URLSearchParams();
+  if (fromDate) qs.set("fromDate", String(fromDate));
+  if (toDate) qs.set("toDate", String(toDate));
+  if (pageNo !== undefined && pageNo !== null) qs.set("pageNo", String(pageNo));
+  if (pageSize !== undefined && pageSize !== null) qs.set("pageSize", String(pageSize));
+  const query = qs.toString();
+  return callMyntraPartnerApi(
+    connCtx,
+    "GET",
+    `/partner/v4/payments/history/${encodeURIComponent(paymentMethod)}${query ? `?${query}` : ""}`
+  );
+};
+
+export const getMyntraSellerOtpService = async (
+  userId,
+  { storeCode, marketplaceAccountId = null }
+) => {
+  const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
+  return callMyntraPartnerApi(
+    connCtx,
+    "GET",
+    `/partner/v4/otp/store/${encodeURIComponent(storeCode)}`
+  );
 };

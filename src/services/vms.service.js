@@ -116,6 +116,7 @@ export const uploadRecordingService = async ({
   operatorId,
   accountId,
   cameraName,
+  videoMonitorIp = null,
 }) => {
   if (!file) {
     throw new Error("Video file is required.");
@@ -161,6 +162,7 @@ export const uploadRecordingService = async ({
     operatorId: cleanOperatorId,
     accountId: cleanAccountId,
     cameraName: cameraName || null,
+    videoMonitorIp: videoMonitorIp || null,
   });
 
   let videoPath;
@@ -365,6 +367,7 @@ export const getUserVMSService = async (userId) => {
 export const updatePackingScanStatusService = async ({
   trackingId,
   userId,
+  scanDeviceIp = null,
 }) => {
 
   let resolvedTrackingId = trackingId.trim();
@@ -517,6 +520,7 @@ export const updatePackingScanStatusService = async ({
 
   const updatedScan = await updatePackingScanStatus({
     id: scan.id,
+    scanDeviceIp,
   });
 
   const baseUrl = process.env.BACKEND_URL || "http://localhost:5000";

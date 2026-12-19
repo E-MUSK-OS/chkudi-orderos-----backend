@@ -1,6 +1,7 @@
 import prisma from "../config/prisma.js";
 import { getIO } from "../socket/socket.js";
 import { getIstDate } from "../repositories/flipkartBatch.repository.js";
+import { getActivityContext } from "../utils/activityContext.js";
 
 /**
  * 1. Validate and Sync Flipkart AWB Scan -> VMS Tracking ID Scan
@@ -10,7 +11,11 @@ import { getIstDate } from "../repositories/flipkartBatch.repository.js";
  * "No VMS found for this AWB ID."
  * If VMS recording exists, updates it to SCANNED and emits 'tracking:updated'.
  */
-export const validateAndSyncFlipkartAwbToVms = async ({ userId, awb }) => {
+export const validateAndSyncFlipkartAwbToVms = async ({
+  userId,
+  awb,
+  scanDeviceIp = null,
+}) => {
   const cleanAwb = String(awb || "").trim();
   if (!cleanAwb || !userId) {
     return {
@@ -58,14 +63,26 @@ export const validateAndSyncFlipkartAwbToVms = async ({ userId, awb }) => {
     // 3. If VMS record exists and is not yet SCANNED, update all matching VMS records for this tracking ID
     let updatedVms = vmsRecord;
     if (vmsRecord.packingScanStatus !== "SCANNED") {
+      const istScanTime = getIstDate(new Date());
+      const resolvedScanIp =
+        scanDeviceIp ?? getActivityContext()?.ipAddress ?? null;
       await prisma.vMSScan.updateMany({
         where: {
           userId,
           trackingId: { equals: vmsRecord.trackingId, mode: "insensitive" },
         },
-        data: { packingScanStatus: "SCANNED" },
+        data: {
+          packingScanStatus: "SCANNED",
+          packingScannedAt: istScanTime,
+          ...(resolvedScanIp ? { scanDeviceIp: resolvedScanIp } : {}),
+        },
       });
-      updatedVms = { ...vmsRecord, packingScanStatus: "SCANNED" };
+      updatedVms = {
+        ...vmsRecord,
+        packingScanStatus: "SCANNED",
+        packingScannedAt: istScanTime,
+        ...(resolvedScanIp ? { scanDeviceIp: resolvedScanIp } : {}),
+      };
     }
 
     // 4. Emit VMS socket event to user room so any open VMS screen live-updates

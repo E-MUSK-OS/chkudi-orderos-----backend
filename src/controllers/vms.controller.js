@@ -15,12 +15,17 @@ import {
   getUserVMSService,
   updatePackingScanStatusService,
 } from "../services/vms.service.js";
+import { getClientIp } from "../utils/security.js";
 
 export const createScan = async (req, res, next) => {
   try {
     const body = uploadVMSSchema.parse(req.body);
+    const videoMonitorIp = getClientIp(req) || null;
 
-    const scan = await createScanService(body);
+    const scan = await createScanService({
+      ...body,
+      videoMonitorIp,
+    });
 
     return res.status(201).json({
       success: true,
@@ -41,6 +46,7 @@ export const uploadRecording = async (req, res, next) => {
   try {
     const body = uploadVMSSchema.parse(req.body);
     const effectiveUserId = req.userId || req.user?.id || body.userId;
+    const videoMonitorIp = getClientIp(req) || null;
 
     const result = await uploadRecordingService({
       trackingId: body.trackingId,
@@ -49,6 +55,7 @@ export const uploadRecording = async (req, res, next) => {
       operatorId: body.operatorId,
       accountId: body.accountId,
       cameraName: body.cameraName,
+      videoMonitorIp,
     });
 
     return res.status(200).json({
@@ -182,10 +189,12 @@ export const updatePackingScanStatus = async (req, res, next) => {
   try {
     const body = updatePackingScanSchema.parse(req.body);
     const effectiveUserId = req.userId || req.user?.id || body.userId;
+    const scanDeviceIp = getClientIp(req) || null;
 
     const result = await updatePackingScanStatusService({
       trackingId: body.trackingId,
       userId: effectiveUserId,
+      scanDeviceIp,
     });
 
     if (!result.success) {

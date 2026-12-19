@@ -1,11 +1,20 @@
 import {
   acceptMyntraOrderService,
   cancelMyntraOrderItemsService,
+  downloadMyntraCreditNoteService,
   fetchMyntraDocumentsService,
   fetchMyntraOrderByIdService,
   fetchMyntraOrderByPacketIdService,
+  fetchMyntraPaymentReportService,
+  fetchMyntraStoreJobStatusService,
+  fetchMyntraStoreWhStatusService,
   getMyntraInvoiceDetailsService,
+  getMyntraOrderListService,
+  getMyntraPacketCreditNoteDetailsService,
   getMyntraPacketDocumentService,
+  getMyntraPaymentHistoryService,
+  getMyntraReturnCreditNoteDetailsService,
+  getMyntraSellerOtpService,
   handleMyntraWebhookService,
   listMyntraOrdersService,
   overrideMyntraDiscountService,
@@ -15,14 +24,20 @@ import {
   registerMyntraFailureInventoryCallbackService,
   rejectMyntraOrderService,
   searchMyntraInventoryService,
+  searchMyntraReturnReconService,
   triggerMyntraMockOrderEventService,
   triggerMyntraMockOrderService,
   triggerMyntraMockPacketEventService,
   triggerMyntraMockReturnService,
+  updateMyntraDiscountLegacyService,
   updateMyntraExpiryService,
   updateMyntraInventoryService,
   updateMyntraMockReturnService,
+  updateMyntraOrderAssignmentService,
+  updateMyntraOrderEventService,
   updateMyntraOrdersStatusService,
+  updateMyntraStoreStatusService,
+  uploadMyntraCreditNoteService,
   upsertMyntraSkusService,
   upsertMyntraWarehouseSkusService,
 } from "../services/myntraOrder.service.js";
@@ -106,17 +121,6 @@ export const triggerMyntraMockOrderController = async (req, res, next) => {
 export const receiveMyntraWebhookController = (eventType) => {
   return async (req, res, next) => {
     try {
-      const configuredKey = process.env.MYNTRA_WEBHOOK_API_KEY;
-      if (configuredKey) {
-        const providedKey = String(req.headers["x-api-key"] || "");
-        if (providedKey !== configuredKey) {
-          return res.status(401).json({
-            success: false,
-            message: "Invalid x-api-key for Myntra webhook.",
-          });
-        }
-      }
-
       const queryUserId = req.query?.userId ? String(req.query.userId) : null;
       const result = await handleMyntraWebhookService(
         eventType,
@@ -359,6 +363,190 @@ export const processMyntraPickingController = async (req, res, next) => {
 export const fetchMyntraDocumentsController = async (req, res, next) => {
   try {
     const data = await fetchMyntraDocumentsService(req.user.id, req.body || {});
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateMyntraDiscountLegacyController = async (req, res, next) => {
+  try {
+    const data = await updateMyntraDiscountLegacyService(req.user.id, {
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateMyntraOrderAssignmentController = async (req, res, next) => {
+  try {
+    const data = await updateMyntraOrderAssignmentService(req.user.id, {
+      sellerOrderId: req.params.sellerOrderId,
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateMyntraOrderEventController = async (req, res, next) => {
+  try {
+    const data = await updateMyntraOrderEventService(req.user.id, {
+      sellerOrderId: req.params.sellerOrderId,
+      eventType: req.params.eventType,
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyntraOrderListController = async (req, res, next) => {
+  try {
+    const data = await getMyntraOrderListService(req.user.id, req.query || {});
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const uploadMyntraCreditNoteController = async (req, res, next) => {
+  try {
+    const data = await uploadMyntraCreditNoteService(req.user.id, {
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const downloadMyntraCreditNoteController = async (req, res, next) => {
+  try {
+    const data = await downloadMyntraCreditNoteService(req.user.id, {
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const searchMyntraReturnReconController = async (req, res, next) => {
+  try {
+    const data = await searchMyntraReturnReconService(req.user.id, {
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyntraPacketCreditNoteDetailsController = async (req, res, next) => {
+  try {
+    const data = await getMyntraPacketCreditNoteDetailsService(req.user.id, {
+      packetId: req.params.packetId,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyntraReturnCreditNoteDetailsController = (usePlural = true) => async (req, res, next) => {
+  try {
+    const data = await getMyntraReturnCreditNoteDetailsService(req.user.id, {
+      returnId: req.params.returnId,
+      usePlural,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const updateMyntraStoreStatusController = async (req, res, next) => {
+  try {
+    const data = await updateMyntraStoreStatusService(req.user.id, {
+      payload: req.body || {},
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const fetchMyntraStoreJobStatusController = (version = "v4") => async (req, res, next) => {
+  try {
+    const data = await fetchMyntraStoreJobStatusService(req.user.id, {
+      payload: req.body || {},
+      version,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const fetchMyntraStoreWhStatusController = (version = "v4") => async (req, res, next) => {
+  try {
+    const data = await fetchMyntraStoreWhStatusService(req.user.id, {
+      version,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const fetchMyntraPaymentReportController = (usePlural = true) => async (req, res, next) => {
+  try {
+    const data = await fetchMyntraPaymentReportService(req.user.id, {
+      reportType: req.params.reportType,
+      payload: req.body || {},
+      usePlural,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyntraPaymentHistoryController = async (req, res, next) => {
+  try {
+    const data = await getMyntraPaymentHistoryService(req.user.id, {
+      paymentMethod: req.params.paymentMethod,
+      ...(req.query || {}),
+    });
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getMyntraSellerOtpController = async (req, res, next) => {
+  try {
+    const data = await getMyntraSellerOtpService(req.user.id, {
+      storeCode: req.params.storeCode,
+      marketplaceAccountId: req.query?.marketplaceAccountId || null,
+    });
     return res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);

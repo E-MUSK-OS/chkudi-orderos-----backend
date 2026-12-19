@@ -235,6 +235,9 @@ model VMSScan {
   operatorId        String?
   accountId         String?
   packingScanStatus String    @default("PENDING")
+  packingScannedAt  DateTime?
+  videoMonitorIp    String?
+  scanDeviceIp      String?
   filePath          String?
   thumbnailPath     String?
   account           Account?  @relation(fields: [accountId], references: [id])

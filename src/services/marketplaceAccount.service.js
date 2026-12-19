@@ -66,14 +66,48 @@ export const createMarketplaceAccountService = async (
 // ======================= GET MARKETPLACE ACCOUNTS ================================
 // ==================================================================================
 
+function sanitizeMarketplaceAccountForClient(acc) {
+  if (!acc?.connection?.credentials || typeof acc.connection.credentials !== "object") {
+    return acc;
+  }
+  const creds = acc.connection.credentials;
+  const rawMerchant = String(creds.merchantId || "").trim();
+  const maskedMerchantId =
+    rawMerchant.length > 4
+      ? `${rawMerchant.slice(0, 2)}${".".repeat(rawMerchant.length - 4)}${rawMerchant.slice(-2)}`
+      : rawMerchant;
+
+  return {
+    ...acc,
+    connection: {
+      ...acc.connection,
+      credentials: {
+        ...(maskedMerchantId ? { merchantId: maskedMerchantId } : {}),
+        ...(creds.secretKey ? { secretKey: "••••••••••••" } : {}),
+        ...(creds.tenantKey ? { tenantKey: creds.tenantKey } : {}),
+      },
+    },
+  };
+}
+
 export const getMarketplaceAccountsService = async (
   userId,
   query
 ) => {
-  return await getMarketplaceAccounts({
+  const res = await getMarketplaceAccounts({
     ...query,
     userId,
   });
+  if (Array.isArray(res?.accounts)) {
+    return {
+      ...res,
+      accounts: res.accounts.map(sanitizeMarketplaceAccountForClient),
+    };
+  }
+  if (Array.isArray(res)) {
+    return res.map(sanitizeMarketplaceAccountForClient);
+  }
+  return res;
 };
 
 // ==================================================================================
@@ -96,7 +130,7 @@ export const getMarketplaceAccountByIdService = async (
     throw new Error("Unauthorized.");
   }
 
-  return account;
+  return sanitizeMarketplaceAccountForClient(account);
 };
 
 // ==================================================================================
@@ -485,13 +519,17 @@ export const getValidMyntraConnection = async (userId, marketplaceAccountId = nu
   const creds = conn.credentials && typeof conn.credentials === "object" ? conn.credentials : {};
   const meta = conn.tokenMetadata && typeof conn.tokenMetadata === "object" ? conn.tokenMetadata : {};
 
-  const gateway = (
-    meta.gateway ||
-    creds.gateway ||
-    (process.env.MYNTRA_AUTH_URL
-      ? process.env.MYNTRA_AUTH_URL.replace(/\/authorization\/.*$/, "")
-      : "http://pretrtest-neo.myntapi.com")
-  ).replace(/\/+$/, "");
+  const cleanGateway = (val) => {
+    const s = String(val || "").replace(/\/authorization\/.*$/, "").replace(/\/+$/, "").trim();
+    if (!s || s.includes("<") || s.includes(">")) return "";
+    return /^https?:\/\/.+/i.test(s) ? s : "";
+  };
+
+  const gateway =
+    cleanGateway(process.env.MYNTRA_AUTH_URL) ||
+    cleanGateway(meta.gateway) ||
+    cleanGateway(creds.gateway) ||
+    "http://pretrtest-neo.myntapi.com";
 
   const accessToken = meta.accessToken || meta.myntra_Access_token || "";
   const refreshToken = meta.refreshToken || meta.myntra_Refresh_token || conn.encryptedRefreshToken || "";
@@ -516,25 +554,56 @@ export const getValidMyntraConnection = async (userId, marketplaceAccountId = nu
 
 export const refreshMyntraToken = async (connectionContext) => {
   const { connection, gateway, refreshToken, merchantId } = connectionContext;
-  if (!refreshToken || !merchantId) {
-    throw new Error("Cannot refresh Myntra token: missing refresh_token or merchant_id.");
+  if (!merchantId) {
+    throw new Error("Cannot refresh Myntra token: missing merchant_id.");
   }
 
-  const res = await fetch(`${gateway}/authorization/refresh_token`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      refresh_token: refreshToken,
-      "User-Agent": "PostmanRuntime/7.39.0",
-    },
-    body: JSON.stringify({ merchant_id: merchantId }),
-  });
+  let newAccessToken = "";
+  let newRefreshToken = refreshToken || "";
 
-  const newAccessToken = res.headers.get("access_token");
-  const newRefreshToken = res.headers.get("refresh_token") || refreshToken;
+  if (refreshToken) {
+    const res = await fetch(`${gateway}/authorization/refresh_token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        refresh_token: refreshToken,
+        "User-Agent": "PostmanRuntime/7.39.0",
+      },
+      body: JSON.stringify({ merchant_id: merchantId }),
+    });
+    newAccessToken = res.headers.get("access_token") || "";
+    newRefreshToken = res.headers.get("refresh_token") || newRefreshToken;
+  }
 
-  if (!res.ok || !newAccessToken) {
-    throw new Error(`Myntra token refresh failed (${res.status}).`);
+  // Fallback to generate_token using saved secretKey if refresh_token failed/expired
+  if (!newAccessToken) {
+    const creds =
+      connection.credentials && typeof connection.credentials === "object"
+        ? connection.credentials
+        : {};
+    const secretKey = creds.secretKey || "";
+    if (!secretKey) {
+      throw new Error(`Myntra token refresh failed on ${gateway}. Please reconnect Myntra in Profile.`);
+    }
+
+    const genRes = await fetch(`${gateway}/authorization/generate_token`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        secret_key: secretKey,
+        "User-Agent": "PostmanRuntime/7.39.0",
+      },
+      body: JSON.stringify({ merchant_id: merchantId }),
+    });
+    newAccessToken = genRes.headers.get("access_token") || "";
+    newRefreshToken = genRes.headers.get("refresh_token") || newRefreshToken;
+
+    if (!genRes.ok || !newAccessToken) {
+      const errText = await genRes.text().catch(() => "");
+      throw new Error(
+        `Myntra token refresh & generate_token failed (${genRes.status}) on ${gateway}${errText ? `: ${errText.slice(0, 150)}` : ""}`
+      );
+    }
   }
 
   const oldMeta =
@@ -548,6 +617,7 @@ export const refreshMyntraToken = async (connectionContext) => {
       encryptedRefreshToken: newRefreshToken,
       tokenMetadata: {
         ...oldMeta,
+        gateway,
         accessToken: newAccessToken,
         myntra_Access_token: newAccessToken,
         refreshToken: newRefreshToken,

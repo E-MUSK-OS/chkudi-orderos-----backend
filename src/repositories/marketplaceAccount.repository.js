@@ -7,7 +7,7 @@ import prisma from "../config/prisma.js";
 const marketplaceAccountInclude = {
   marketplace: true,
   connection: {
-    omit: { credentials: true, encryptedRefreshToken: true, tokenMetadata: true, lastError: true },
+    omit: { encryptedRefreshToken: true, tokenMetadata: true, lastError: true },
   },
 };
 

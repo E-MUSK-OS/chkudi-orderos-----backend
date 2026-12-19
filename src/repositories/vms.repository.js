@@ -1,5 +1,14 @@
 import prisma from "../config/prisma.js";
 
+const IST_OFFSET_MS = (5 * 60 + 30) * 60 * 1000;
+
+/**
+ * Convert any date to literal IST (UTC+05:30) representation
+ * so PostgreSQL TIMESTAMP(3) stores the actual Indian Standard Time.
+ */
+export const getIstDate = (date = new Date()) =>
+  new Date(date.getTime() + IST_OFFSET_MS);
+
 export const createScan = async (data) => {
   return await prisma.vMSScan.create({
     data,
@@ -222,13 +231,19 @@ export const getUserVMS = async (userId) => {
   });
 };
 
-export const updatePackingScanStatus = async ({ id }) => {
+export const updatePackingScanStatus = async ({
+  id,
+  packingScannedAt,
+  scanDeviceIp,
+}) => {
   return await prisma.vMSScan.update({
     where: {
       id,
     },
     data: {
       packingScanStatus: "SCANNED",
+      packingScannedAt: packingScannedAt ?? getIstDate(),
+      ...(scanDeviceIp !== undefined ? { scanDeviceIp } : {}),
     },
   });
 };
