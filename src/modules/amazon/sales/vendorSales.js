@@ -4,7 +4,8 @@ import { exchangeRefreshToken } from "../client/spApiClient.js";
 import { connected, catalog } from "../orders/vendorPoSync.js";
 import { key, requirePo } from "../orders/vendorPo.js";
 import { dateRange, validDay } from "../inventory/vendorReport.js";
-import { requestSalesReport, fetchSalesReport, fetchDirectSales } from "./vendorSalesReport.js";
+import { analyticsKey, analyticsRequest, analyticsRows, withConversion } from "./vendorAnalytics.js";
+import { createVendorReport, downloadVendorReport, requestSalesReport, fetchSalesReport, fetchDirectSales } from "./vendorSalesReport.js";
 
 const salesTable = basePrisma.vendorSales;
 const viewDay = "view"; // Per-account cached distributorView ("MANUFACTURING" | "SOURCING").
@@ -27,10 +28,10 @@ async function token(account) {
 
 function failure(err) {
   const code = err.response?.status;
-  if (code === 403) return "Amazon denied sales report access. Check Vendor Brand Analytics and reauthorize.";
+  if (code === 403) return "Amazon denied report access. Check Brand Analytics and any required real-time access for this Vendor account.";
   if (code === 429) return "Amazon request limit reached. Try again later.";
   if (code === 401 || err.poError) return "Reconnect this Vendor account in Amazon settings.";
-  return "Could not retrieve this Amazon sales report. Retry or choose an earlier date.";
+  return "Could not retrieve this Amazon report. Check report availability and retry.";
 }
 
 async function submit(account, day, automatic = false) {
@@ -47,6 +48,11 @@ async function submit(account, day, automatic = false) {
   if (!claim.count) return;
   try {
     const tok = await token(account);
+    if (day.startsWith("analytics:")) {
+      const [, kind, date] = day.split(":");
+      const reportId = await createVendorReport(tok, analyticsRequest(kind, date));
+      return await salesTable.update({ where, data: { status: "WAITING", reportId } });
+    }
     const saved = await salesTable.findUnique({ where: location(accountId, viewDay), select: { status: true } });
     let view = saved?.status === "MANUFACTURING" || saved?.status === "SOURCING" ? saved.status : "MANUFACTURING";
     let reportId;
@@ -77,6 +83,13 @@ async function poll(job) {
   if (!claim.count) return;
   try {
     const tok = await token(await connected(account.userId, accountId));
+    if (day.startsWith("analytics:")) {
+      const [, kind, date] = day.split(":");
+      const json = await downloadVendorReport(tok, reportId);
+      if (json === null) return await salesTable.update({ where, data: { status: "WAITING" } });
+      const rows = json === undefined ? [] : analyticsRows(json, kind, date);
+      return await salesTable.update({ where, data: { status: "DONE", rows, syncedAt: new Date(), message: null } });
+    }
     const result = await fetchSalesReport(tok, reportId, day);
     if (!result) return await salesTable.update({ where, data: { status: "WAITING" } });
     // If MANUFACTURING returned empty, remember SOURCING for this account and fall back once.
@@ -110,11 +123,43 @@ async function enrichRows(userId, rows, getIds) {
   });
 }
 
+export async function analyticsAction(userId, { accountId, kind, day, action = "read" }) {
+  const account = await connected(userId, accountId);
+  const range = dateRange();
+  day ??= range.max;
+  requirePo(validDay(day, range), "Choose an available Amazon report date.");
+  const reportKey = analyticsKey(kind, day);
+  requirePo(reportKey && ["read", "sync", "poll"].includes(action), "Choose a valid analytics report.");
+  const keys = kind === "traffic" ? [reportKey, day] : [reportKey];
+  const snapshots = [];
+  for (const key of keys) {
+    const where = location(accountId, key);
+    let job = await salesTable.findUnique({ where });
+    if (action === "sync" && (key === reportKey || !job?.syncedAt)) {
+      await submit(account, key);
+    } else if (action === "poll" && job?.status === "WAITING" && Date.now() - job.updatedAt.getTime() >= 10000) {
+      await poll({ ...job, account });
+    }
+    if (action !== "read") job = await salesTable.findUnique({ where });
+    snapshots.push(job);
+  }
+  const [report, sales] = snapshots;
+  let rows = report?.rows ?? [];
+  if (kind === "traffic") rows = withConversion(rows, sales?.rows ?? []);
+  rows = await enrichRows(userId, rows, row => [{ amazonProductIdentifier: row.asin }]);
+  return {
+    ...range, day, rows, syncedAt: report?.syncedAt,
+    pending: snapshots.some(job => pending.includes(job?.status)),
+    message: report?.status === "FAILED" ? report.message :
+      sales?.status === "FAILED" ? "Sales for conversion unavailable. " + sales.message : null,
+  };
+}
+
 export async function salesDashboardAction(userId, { accountId, day, action, dfDays, includeDf }) {
   const account = await connected(userId, accountId);
   const range = dateRange();
   const previous = await salesTable.findFirst({
-    where: { accountId, day: { not: viewDay } }, orderBy: { day: "desc" }, select: { day: true },
+    where: { accountId, day: { gte: range.min, lte: range.max } }, orderBy: { day: "desc" }, select: { day: true },
   });
   day = day ?? previous?.day ?? range.max;
   requirePo(validDay(day, range), "Choose an available Amazon report date.");
@@ -148,7 +193,7 @@ export async function salesDashboardAction(userId, { accountId, day, action, dfD
   const [snapshot, history] = await Promise.all([
     salesTable.findUnique({ where }),
     salesTable.findMany({
-      where: { accountId, day: { not: viewDay } }, orderBy: { day: "desc" },
+      where: { accountId, day: { gte: range.min, lte: range.max } }, orderBy: { day: "desc" },
       take: 60, select: { day: true, status: true },
     }),
   ]);

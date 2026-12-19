@@ -12,13 +12,17 @@ const inr = obj => (obj?.currencyCode === "INR" && Number.isFinite(obj.amount)) 
 const num = val => Number.isFinite(val) ? val : null;
 
 export async function requestSalesReport(token, day, distributorView = "MANUFACTURING") {
-  const result = await axios.post(SP_API_REGIONS.EU.endpoint + root + "/reports", {
+  return createVendorReport(token, {
     reportType,
     marketplaceIds: [MARKETPLACE_IDS.IN.id],
     reportOptions: { reportPeriod: "DAY", distributorView, sellingProgram: "RETAIL" },
     dataStartTime: day + "T00:00:00Z",
     dataEndTime: day + "T23:59:59Z",
-  }, { headers: { "x-amz-access-token": token }, timeout: 15000, maxRedirects: 0 });
+  });
+}
+
+export async function createVendorReport(token, body) {
+  const result = await axios.post(SP_API_REGIONS.EU.endpoint + root + "/reports", body, { headers: { "x-amz-access-token": token }, timeout: 15000, maxRedirects: 0 });
   if (!result.data?.reportId) throw Error("Missing report ID");
   return result.data.reportId;
 }
@@ -51,9 +55,19 @@ export function normalizeSalesReport(report, day) {
 }
 
 export async function fetchSalesReport(token, reportId, day) {
+  const json = await downloadVendorReport(token, reportId);
+  if (json === null) return null;
+  if (!json) return { rows: [], view: null };
+  return {
+    rows: normalizeSalesReport(json, day),
+    view: json?.reportSpecification?.reportOptions?.distributorView || null,
+  };
+}
+
+export async function downloadVendorReport(token, reportId) {
   const info = await amazonRead(token, root + "/reports/" + encodeURIComponent(reportId));
   if (["IN_QUEUE", "IN_PROGRESS"].includes(info.processingStatus)) return null;
-  if (info.processingStatus === "DONE_NO_DATA") return { rows: [], view: null };
+  if (info.processingStatus === "DONE_NO_DATA") return undefined;
   if (info.processingStatus !== "DONE" || !info.reportDocumentId) throw Error("Report unavailable");
   const doc = await amazonRead(token, root + "/documents/" + encodeURIComponent(info.reportDocumentId));
   const url = new URL(doc.url);
@@ -66,11 +80,7 @@ export async function fetchSalesReport(token, reportId, day) {
     responseType: "arraybuffer", timeout: 30000, maxRedirects: 0, maxContentLength: limit,
   });
   const buffer = doc.compressionAlgorithm ? await promisify(gunzip)(data, { maxOutputLength: limit }) : data;
-  const json = JSON.parse(buffer.toString("utf8"));
-  return {
-    rows: normalizeSalesReport(json, day),
-    view: json?.reportSpecification?.reportOptions?.distributorView || null,
-  };
+  return JSON.parse(buffer.toString("utf8"));
 }
 
 export async function fetchDirectSales(token, days = 7, read = amazonRead, maxPages = 10) {
