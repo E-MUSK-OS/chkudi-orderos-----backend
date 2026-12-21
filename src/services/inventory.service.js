@@ -313,6 +313,7 @@ export const ensureAllUserProductsInventoryService = async (userId) => {
 export const getInventoriesService = async ({
   userId,
   warehouseId,
+  marketplace,
   page,
   limit,
   search,
@@ -334,6 +335,8 @@ export const getInventoriesService = async ({
   const result = await getInventories({
     userId,
     warehouseId,
+    marketplace,
+    page,
     page,
     limit,
     search,

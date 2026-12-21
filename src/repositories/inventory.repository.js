@@ -136,6 +136,8 @@ export const getInventories = async ({
 
   warehouseId,
 
+  marketplace,
+
   page = 1,
 
   limit = 10,
@@ -255,6 +257,46 @@ export const getInventories = async ({
       ...(where.productVariant || {}),
       isActive: variantStatus,
     };
+  }
+
+  // ======================================================
+  // Marketplace Filter (MYNTRA | AMAZON | FLIPKART)
+  // ======================================================
+
+  const cleanMarketplace = String(marketplace || "").trim().toUpperCase();
+  if (cleanMarketplace === "MYNTRA") {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        OR: [
+          { productVariant: { AND: [{ myntraSku: { not: null } }, { myntraSku: { not: "" } }] } },
+          { productVariant: { product: { AND: [{ myntraSku: { not: null } }, { myntraSku: { not: "" } }] } } },
+          { productVariant: { product: { marketplace: { contains: "myntra", mode: "insensitive" } } } },
+        ],
+      },
+    ];
+  } else if (cleanMarketplace === "AMAZON") {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        OR: [
+          { productVariant: { AND: [{ asin: { not: null } }, { asin: { not: "" } }] } },
+          { productVariant: { product: { AND: [{ asin: { not: null } }, { asin: { not: "" } }] } } },
+          { productVariant: { product: { marketplace: { contains: "amazon", mode: "insensitive" } } } },
+        ],
+      },
+    ];
+  } else if (cleanMarketplace === "FLIPKART") {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        OR: [
+          { productVariant: { AND: [{ fsnCode: { not: null } }, { fsnCode: { not: "" } }] } },
+          { productVariant: { product: { AND: [{ fsnCode: { not: null } }, { fsnCode: { not: "" } }] } } },
+          { productVariant: { product: { marketplace: { contains: "flipkart", mode: "insensitive" } } } },
+        ],
+      },
+    ];
   }
 
   // ======================================================

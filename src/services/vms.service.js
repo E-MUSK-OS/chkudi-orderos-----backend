@@ -117,6 +117,7 @@ export const uploadRecordingService = async ({
   accountId,
   cameraName,
   videoMonitorIp = null,
+  recordedAt = null,
 }) => {
   if (!file) {
     throw new Error("Video file is required.");
@@ -130,23 +131,9 @@ export const uploadRecordingService = async ({
     throw new Error("Account ID is required to upload recording.");
   }
 
-  // Always create a new scan record for each upload
-  // This ensures we don't overwrite existing completed recordings
-
-  // Check if there's an existing scan with this trackingId for this specific user/tenant
+  // Check if there's an existing scan with this trackingId for this specific user/tenant.
+  // Do not delete it yet: if it is COMPLETED, a new recording must be > 1 second to replace it.
   const existing = await getScanByTrackingIdAndUser(trackingId, userId);
-
-  if (existing) {
-    // Delete files from NAS if they exist
-    if (existing.filePath) {
-      try { await fs.unlink(existing.filePath); } catch (e) { /* ignore if not found */ }
-    }
-    if (existing.thumbnailPath) {
-      try { await fs.unlink(existing.thumbnailPath); } catch (e) { /* ignore if not found */ }
-    }
-    // Delete the old record from DB
-    await deleteScan(existing.id);
-  }
 
   // Helper to handle form-data strings like "null" or "undefined" or ""
   const sanitizeFk = (id) => (!id || id === "null" || id === "undefined" || id.trim() === "") ? null : id;
@@ -154,7 +141,13 @@ export const uploadRecordingService = async ({
   const cleanOperatorId = sanitizeFk(operatorId);
   const cleanAccountId = sanitizeFk(accountId);
 
-  // Create a new record for each upload attempt
+  const parsedRecordedAt = recordedAt ? new Date(recordedAt) : null;
+  const effectiveRecordedAt =
+    parsedRecordedAt && !Number.isNaN(parsedRecordedAt.getTime())
+      ? parsedRecordedAt
+      : new Date();
+
+  // Create a new record for each upload attempt (createdAt reflects original recording time)
   const scan = await createUploadedScan({
     trackingId,
     userId,
@@ -163,12 +156,13 @@ export const uploadRecordingService = async ({
     accountId: cleanAccountId,
     cameraName: cameraName || null,
     videoMonitorIp: videoMonitorIp || null,
+    createdAt: effectiveRecordedAt,
   });
 
   let videoPath;
   let thumbnailPath;
   try {
-    const date = new Date();
+    const date = effectiveRecordedAt;
 
     // Fetch user details to get the name instead of the ID
     const user = await getUserById(userId);
@@ -225,6 +219,34 @@ export const uploadRecordingService = async ({
     await fs.mkdir(path.dirname(thumbnailPath), { recursive: true });
     const generatedThumbnail = await generateVideoThumbnail(videoPath, thumbnailPath);
     const duration = await getVideoDuration(videoPath);
+
+    // Require > 1 second duration to replace an existing COMPLETED recording
+    if (existing && existing.status === "COMPLETED" && (duration == null || duration <= 1)) {
+      if (videoPath) {
+        try { await fs.unlink(videoPath); } catch (e) { /* best effort */ }
+      }
+      if (generatedThumbnail || thumbnailPath) {
+        try { await fs.unlink(generatedThumbnail || thumbnailPath); } catch (e) { /* best effort */ }
+      }
+      await deleteScan(scan.id);
+      const preservedScan = await getScanById(existing.id);
+      const baseUrl = process.env.BACKEND_URL || "http://localhost:5000";
+      return {
+        ...preservedScan,
+        videoUrl: preservedScan?.videoUrl || (preservedScan?.filePath ? `${baseUrl}/api/v1/vms/media/${preservedScan.id}/video` : null),
+        thumbnailUrl: preservedScan?.thumbnailUrl || (preservedScan?.thumbnailPath ? `${baseUrl}/api/v1/vms/media/${preservedScan.id}/thumbnail` : null),
+      };
+    }
+
+    if (existing) {
+      if (existing.filePath && existing.filePath !== videoPath) {
+        try { await fs.unlink(existing.filePath); } catch (e) { /* ignore if not found */ }
+      }
+      if (existing.thumbnailPath && existing.thumbnailPath !== (generatedThumbnail || thumbnailPath)) {
+        try { await fs.unlink(existing.thumbnailPath); } catch (e) { /* ignore if not found */ }
+      }
+      await deleteScan(existing.id);
+    }
 
     const videoUrl = `/vms/media/${scan.id}/video`;
     const thumbnailUrl = `/vms/media/${scan.id}/thumbnail`;
@@ -377,7 +399,7 @@ export const updatePackingScanStatusService = async ({
   if (isFlipkartOrderId) {
     return {
       success: false,
-      message: "Order ID scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
+      message: "Order ID scan is blocked. Only Tracking ID scans are allowed.",
     };
   }
 
@@ -393,116 +415,37 @@ export const updatePackingScanStatusService = async ({
     if (orderIdMatch) {
       return {
         success: false,
-        message: "Order ID scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
+        message: "Order ID scan is blocked. Only Tracking ID scans are allowed.",
       };
     }
 
-    // Check if the scanned value is a Flipkart SKU (and NOT an AWB or FSN)
+    // Check if the scanned value is a Flipkart SKU (and NOT an AWB)
     const skuMatch = await prisma.flipkartOrder.findFirst({
       where: {
         userId,
         sku: { equals: resolvedTrackingId, mode: "insensitive" },
         NOT: [
           { awb: { equals: resolvedTrackingId, mode: "insensitive" } },
-          { fsn: { equals: resolvedTrackingId, mode: "insensitive" } },
         ],
       },
       select: { id: true, sku: true },
     });
 
     if (skuMatch) {
-      // Check if this code happens to be an FSN / ASIN
-      const isAsinOrFsn = await prisma.asinImport.findFirst({
-        where: {
-          userId,
-          asin: { equals: resolvedTrackingId, mode: "insensitive" },
-        },
-        select: { id: true },
-      });
-
-      if (!isAsinOrFsn) {
-        return {
-          success: false,
-          message: "SKU scan is blocked. Only FSN and AWB Tracking ID scans are allowed for Flipkart.",
-        };
-      }
+      return {
+        success: false,
+        message: "SKU scan is blocked. Only Tracking ID scans are allowed.",
+      };
     }
   } catch (err) {
     console.warn("⚠️ [VMS] Flipkart ID check warning:", err.message);
   }
 
-  // ── FSN → AWB resolution ──────────────────────────────────────────────────
-  // If the scanned code is NOT found as a VMS trackingId, try it as a Flipkart FSN.
-  // If found, resolve to the associated AWB and use that for the scan instead.
-  let directScan = await getPackingScanByTrackingId({
+  // Strictly match by the scanned Tracking ID only (no FSN/ASIN resolution)
+  const scan = await getPackingScanByTrackingId({
     trackingId: resolvedTrackingId,
     userId,
   });
-
-  if (!directScan) {
-    // Try to find a FlipkartOrder where fsn matches the scanned code
-    try {
-      const flipkartOrderByFsn = await prisma.flipkartOrder.findFirst({
-        where: {
-          userId,
-          fsn: { equals: resolvedTrackingId, mode: "insensitive" },
-          awb: { not: { in: ["N/A", "-", ""] } },
-        },
-        orderBy: { updatedAt: "desc" },
-        select: { awb: true, fsn: true },
-      });
-
-      if (flipkartOrderByFsn && flipkartOrderByFsn.awb) {
-        const resolvedAwb = flipkartOrderByFsn.awb.trim();
-        if (resolvedAwb && resolvedAwb.toUpperCase() !== "N/A" && resolvedAwb !== "-") {
-          console.log(`🔍 [VMS] FSN "${resolvedTrackingId}" resolved to AWB "${resolvedAwb}" for user:${userId}`);
-          resolvedTrackingId = resolvedAwb;
-          // Re-check VMS with the resolved AWB
-          directScan = await getPackingScanByTrackingId({
-            trackingId: resolvedTrackingId,
-            userId,
-          });
-        }
-      } else {
-        // Also check AsinImport where asin represents FSN
-        const asinImportMatch = await prisma.asinImport.findFirst({
-          where: {
-            userId,
-            asin: { equals: resolvedTrackingId, mode: "insensitive" },
-          },
-          select: { sku: true, asin: true },
-        });
-
-        if (asinImportMatch && asinImportMatch.sku) {
-          const orderBySku = await prisma.flipkartOrder.findFirst({
-            where: {
-              userId,
-              sku: { equals: asinImportMatch.sku, mode: "insensitive" },
-              awb: { not: { in: ["N/A", "-", ""] } },
-            },
-            orderBy: { updatedAt: "desc" },
-            select: { awb: true },
-          });
-
-          if (orderBySku && orderBySku.awb) {
-            const resolvedAwb = orderBySku.awb.trim();
-            if (resolvedAwb && resolvedAwb.toUpperCase() !== "N/A" && resolvedAwb !== "-") {
-              console.log(`🔍 [VMS] FSN(ASIN) "${resolvedTrackingId}" resolved to AWB "${resolvedAwb}" for user:${userId}`);
-              resolvedTrackingId = resolvedAwb;
-              directScan = await getPackingScanByTrackingId({
-                trackingId: resolvedTrackingId,
-                userId,
-              });
-            }
-          }
-        }
-      }
-    } catch (fsnErr) {
-      console.warn("⚠️ [VMS] FSN→AWB resolution failed:", fsnErr.message);
-    }
-  }
-
-  const scan = directScan;
 
   if (!scan) {
     return {

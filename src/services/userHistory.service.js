@@ -109,7 +109,10 @@ export async function logUserActivity({
     if (!workspaceId || !userId || !action || !module || !description) return null;
 
     cleanupViewCache();
-    const dedupTarget = path || entityId || entityNo || description;
+    const dedupEntity = entityId || entityNo;
+    const dedupTarget = dedupEntity
+      ? `${path || ""}:${dedupEntity}`
+      : path || description;
     const key =
       action === "EXPORT" || action === "PRINT"
         ? `${userId}:${action}`

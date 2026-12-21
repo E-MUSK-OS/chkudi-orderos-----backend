@@ -249,30 +249,50 @@ export const updatePackingScanStatus = async ({
 };
 
 export const getPackingScanByTrackingId = async ({ trackingId, userId }) => {
-  return await prisma.vMSScan.findFirst({
+  const cleanTrackingId = String(trackingId || "").trim();
+  const include = {
+    operator: {
+      select: {
+        id: true,
+        operatorName: true,
+      },
+    },
+    account: {
+      select: {
+        id: true,
+        accountName: true,
+      },
+    },
+  };
+
+  const exactMatch = await prisma.vMSScan.findFirst({
     where: {
-      trackingId,
+      trackingId: cleanTrackingId,
       userId,
     },
-
     orderBy: {
       createdAt: "desc",
     },
+    include,
+  });
 
-    include: {
-      operator: {
-        select: {
-          id: true,
-          operatorName: true,
-        },
-      },
+  if (exactMatch || !cleanTrackingId) {
+    return exactMatch;
+  }
 
-      account: {
-        select: {
-          id: true,
-          accountName: true,
-        },
+  // Fallback: match records whose DB trackingId has leading/trailing whitespace
+  const candidates = await prisma.vMSScan.findMany({
+    where: {
+      userId,
+      trackingId: {
+        contains: cleanTrackingId,
       },
     },
+    orderBy: {
+      createdAt: "desc",
+    },
+    include,
   });
+
+  return candidates.find((c) => String(c.trackingId || "").trim() === cleanTrackingId) || null;
 };

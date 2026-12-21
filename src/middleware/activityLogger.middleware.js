@@ -157,6 +157,7 @@ const SKIP_EXACT_OR_PREFIX_PATHS = [
   "/user-history",
   "/operator-auth/heartbeat",
   "/operator-auth/me",
+  // Handled directly by auth.controller.js or noisy session checks
   "/auth/login",
   "/auth/verify-login-otp",
   "/auth/resend-login-otp",
@@ -425,7 +426,7 @@ function isTrackableRequest(req, cleanPath) {
     }
   }
 
-  // Background config/notification/profile GET fetches happen on page loads; mutations on these routes are tracked
+  // Background config/notification/profile GET fetches happen on every page load; mutations on these routes are still tracked
   if (
     req.method === "GET" &&
     (cleanPath.startsWith("/client-configuration") ||
@@ -1018,23 +1019,27 @@ export const activityLoggerMiddleware = (req, res, next) => {
           return;
         }
 
-        // 7. Single-Record Detail View via GET /:id
-        if (req.method === "GET" && isSingleRecordDetailGet(cleanPath, ctx.resData)) {
-          const entityNo = pickLabelFromObject(ctx.resData);
-          if (!entityNo) return;
+        // 7. View Logging via GET (Single-Record Detail & List/Page Views)
+        if (req.method === "GET") {
+          const isDetail = isSingleRecordDetailGet(cleanPath, ctx.resData);
+          const entityNo = isDetail ? pickLabelFromObject(ctx.resData) : null;
+          const queryFilters = sanitizeForLog(req.query);
 
           await logUserActivity({
             ...actor,
             action: "VIEW",
             module: moduleName,
-            entityId: ctx.resData?.id ? String(ctx.resData.id) : null,
-            entityNo: String(entityNo),
+            entityId: isDetail && ctx.resData?.id ? String(ctx.resData.id) : null,
+            entityNo: entityNo ? String(entityNo) : null,
             method: req.method,
             path: cleanPath,
-            description: `Viewed ${entityNo} (${moduleName})`,
+            description: entityNo
+              ? `Viewed ${entityNo} (${moduleName})`
+              : `Viewed ${moduleName} (${cleanPath})`,
             details: {
               status: "SUCCESS",
               statusCode,
+              ...(queryFilters ? { filters: queryFilters } : {}),
               device,
             },
             ipAddress,

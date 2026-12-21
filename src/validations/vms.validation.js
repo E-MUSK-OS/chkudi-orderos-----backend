@@ -25,6 +25,8 @@ export const uploadVMSSchema = z.object({
   accountId: z.string().trim().optional(),
 
   cameraName: z.string().trim().optional(),
+
+  recordedAt: z.string().trim().optional(),
 });
 
 export const getUserVMSchema = z.object({

@@ -56,6 +56,7 @@ export const uploadRecording = async (req, res, next) => {
       accountId: body.accountId,
       cameraName: body.cameraName,
       videoMonitorIp,
+      recordedAt: body.recordedAt,
     });
 
     return res.status(200).json({

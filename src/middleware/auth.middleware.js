@@ -3,6 +3,7 @@ import { findUserById } from "../repositories/auth.repository.js";
 import { findActiveUserSession } from "../repositories/rememberMe.repository.js";
 import { STEP_UP_FRESH_MS } from "../config/rememberMe.config.js";
 import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
+import { enforceMountedRoutePermission } from "./permission.middleware.js";
 
 export const verifyJWT = async (req, res, next) => {
   try {
@@ -85,7 +86,7 @@ export const verifyJWT = async (req, res, next) => {
       superAdminId,
     };
 
-    next();
+    return enforceMountedRoutePermission(req, res, next);
   } catch (error) {
     return res.status(401).json({
       success: false,
