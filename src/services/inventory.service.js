@@ -454,23 +454,9 @@ export const adjustInventoryService = async (id, userId, data) => {
     // ======================================================
 
     let availableStock = inventory.availableStock;
-    let totalStock = inventory.totalStock;
-    if (typeof totalStock !== "number") {
-      const totalRows = await tx.$queryRawUnsafe(
-        `SELECT "totalStock" FROM "ProductInventory" WHERE "id" = $1`,
-        id,
-      );
-      totalStock = Number(totalRows?.[0]?.totalStock ?? availableStock ?? 0);
-    }
 
     if (adjustmentType === "IN") {
       availableStock += quantity;
-      if (availableStock > totalStock) {
-        throw new AppError(
-          `Stock (${availableStock}) cannot exceed Current Stock (${totalStock}).`,
-          400,
-        );
-      }
     }
 
     if (adjustmentType === "OUT") {
