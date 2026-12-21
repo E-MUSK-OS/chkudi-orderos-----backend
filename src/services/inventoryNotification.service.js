@@ -109,3 +109,116 @@ export const checkInventoryNotifications = async (inventory) => {
 
   return null;
 };
+
+function formatDurationText(totalSeconds) {
+  const s = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const secs = s % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m ${secs}s`;
+  if (mins > 0) return `${mins}m ${secs}s`;
+  return `${secs}s`;
+}
+
+function formatIstDateTime(value) {
+  if (!value) return "-";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return "-";
+  return d.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+/**
+ * Sends 2 summary notifications to SuperAdmin & all Admins when a stock counting session completes:
+ * 1. Combined summary of all Out of Stock, Critical Stock, and Low Stock items.
+ * 2. Who counted, start time, completion time, duration, and products counted.
+ */
+export const sendStockCountCompletionNotifications = async (ownerId, session) => {
+  const recipientIds = await getSuperAdminAndAdminIds(ownerId);
+  if (recipientIds.length === 0) return;
+
+  const staffRows = await prisma.user.findUnique({
+    where: { id: session.staffUserId },
+    select: { fullName: true, firstName: true, lastName: true, username: true, email: true },
+  });
+  const staffName =
+    staffRows?.fullName?.trim() ||
+    [staffRows?.firstName, staffRows?.lastName].filter(Boolean).join(" ").trim() ||
+    staffRows?.username ||
+    staffRows?.email ||
+    "User";
+
+  const inventories = await prisma.productInventory.findMany({
+    where: {
+      userId: ownerId,
+      ...(session.warehouseId ? { warehouseId: session.warehouseId } : {}),
+    },
+    select: {
+      availableStock: true,
+      reorderLevel: true,
+      productVariant: {
+        select: {
+          variantSku: true,
+        },
+      },
+    },
+  });
+
+  const outOfStockSkus = [];
+  const criticalSkus = [];
+  const lowStockSkus = [];
+
+  for (const inv of inventories) {
+    const qty = Number(inv.availableStock ?? 0);
+    const reorder = Number(inv.reorderLevel ?? 0);
+    const sku = inv.productVariant?.variantSku || "SKU";
+
+    if (qty <= 0) {
+      outOfStockSkus.push(`${sku} (0)`);
+    } else if (qty <= 10) {
+      criticalSkus.push(`${sku} (${qty})`);
+    } else if (reorder > 10 && qty <= reorder) {
+      lowStockSkus.push(`${sku} (${qty})`);
+    }
+  }
+
+  const totalAlerts = outOfStockSkus.length + criticalSkus.length + lowStockSkus.length;
+  const previewItems = [...outOfStockSkus, ...criticalSkus, ...lowStockSkus].slice(0, 6);
+  const summaryMessage =
+    totalAlerts === 0
+      ? `Stock count completed by ${staffName}. All products have healthy stock levels.`
+      : `Out of Stock: ${outOfStockSkus.length}, Critical Stock (1-10): ${criticalSkus.length}, Low Stock: ${lowStockSkus.length}. Items: ${previewItems.join(", ")}${totalAlerts > 6 ? ` +${totalAlerts - 6} more` : ""}.`;
+
+  const alertPriority =
+    outOfStockSkus.length > 0 ? "CRITICAL" : criticalSkus.length > 0 ? "HIGH" : "NORMAL";
+
+  await notifyUsers(recipientIds, {
+    title: "Stock Alert Summary (After Count)",
+    message: summaryMessage,
+    type: "INVENTORY",
+    priority: alertPriority,
+    entityId: session.id,
+    entityType: "STOCK_COUNT_SUMMARY",
+  });
+
+  const startStr = formatIstDateTime(session.startedAt);
+  const endStr = formatIstDateTime(session.completedAt);
+  const durationStr = formatDurationText(session.durationSeconds);
+  const whLabel = session.warehouseName ? ` (${session.warehouseName})` : "";
+
+  await notifyUsers(recipientIds, {
+    title: "Stock Counting Completed",
+    message: `${staffName}${whLabel} started stock counting at ${startStr} and completed at ${endStr}. Duration: ${durationStr}, Products counted: ${session.productsCounted}.`,
+    type: "INVENTORY",
+    priority: "NORMAL",
+    entityId: session.id,
+    entityType: "STOCK_COUNT_SESSION",
+  });
+};

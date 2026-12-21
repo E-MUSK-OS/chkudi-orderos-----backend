@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import prisma from "../config/prisma.js";
 import { AppError } from "../utils/appError.js";
+import { sendStockCountCompletionNotifications } from "./inventoryNotification.service.js";
 
 let tableEnsured = false;
 
@@ -50,6 +51,19 @@ export const getActiveCountSessionService = async (ownerId, staffUserId) => {
     staffUserId,
   );
   return rows[0] || null;
+};
+
+export const hasActiveCountSessionForOwner = async (ownerId) => {
+  await ensureStockCountTable();
+  const rows = await prisma.$queryRawUnsafe(
+    `SELECT "id"
+     FROM "StockCountSession"
+     WHERE "ownerId" = $1
+       AND "status" = 'IN_PROGRESS'
+     LIMIT 1`,
+    ownerId,
+  );
+  return rows.length > 0;
 };
 
 export const startCountSessionService = async (
@@ -129,7 +143,13 @@ export const recordCountSessionVariantService = async (
   if (!updated || updated.length === 0) {
     throw new AppError("Active stock count session not found.", 404);
   }
-  return updated[0];
+  const completedSession = updated[0];
+  try {
+    await sendStockCountCompletionNotifications(ownerId, completedSession);
+  } catch (err) {
+    console.error("Failed to send stock count completion notifications:", err);
+  }
+  return completedSession;
 };
 
 export const completeCountSessionService = async (
@@ -157,7 +177,13 @@ export const completeCountSessionService = async (
   if (!updated || updated.length === 0) {
     throw new AppError("Active stock count session not found.", 404);
   }
-  return updated[0];
+  const completedSession = updated[0];
+  try {
+    await sendStockCountCompletionNotifications(ownerId, completedSession);
+  } catch (err) {
+    console.error("Failed to send stock count completion notifications:", err);
+  }
+  return completedSession;
 };
 
 export const getCountSessionsReportService = async (

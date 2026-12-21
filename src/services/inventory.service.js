@@ -12,6 +12,7 @@ import {
 import { AppError } from "../utils/AppError.js";
 import prisma from "../config/prisma.js";
 import { checkInventoryNotifications } from "./inventoryNotification.service.js";
+import { hasActiveCountSessionForOwner } from "./stockCountSession.service.js";
 
 export const syncProductInventoryService = async (
   productId,
@@ -495,17 +496,20 @@ export const adjustInventoryService = async (id, userId, data) => {
       },
     });
 
-    const notificationFlags = await checkInventoryNotifications(
-      inventoryWithRelations,
-    );
+    const countingInProgress = await hasActiveCountSessionForOwner(userId);
+    if (!countingInProgress) {
+      const notificationFlags = await checkInventoryNotifications(
+        inventoryWithRelations,
+      );
 
-    if (notificationFlags) {
-      await tx.productInventory.update({
-        where: {
-          id: updatedInventory.id,
-        },
-        data: notificationFlags,
-      });
+      if (notificationFlags) {
+        await tx.productInventory.update({
+          where: {
+            id: updatedInventory.id,
+          },
+          data: notificationFlags,
+        });
+      }
     }
 
     // ======================================================

@@ -106,10 +106,10 @@ export const markAllNotificationsRead = async (userId) => {
   return prisma.notification.updateMany({
     where: {
       userId,
-      isRead: false,
+      status: "UNREAD",
     },
     data: {
-      isRead: true,
+      status: "READ",
       readAt: new Date(),
     },
   });
