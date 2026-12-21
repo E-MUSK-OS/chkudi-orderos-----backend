@@ -23,7 +23,7 @@ export async function storeFor(db, userId, storeId) {
   return store;
 }
 
-const accountFilter = (userId) => ({
+export const accountFilter = (userId) => ({
   userId,
   isActive: true,
   connectionStatus: "CONNECTED",

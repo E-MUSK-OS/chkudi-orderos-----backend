@@ -4,6 +4,7 @@ import { requirePermission, requireAnyPermission } from "../middleware/permissio
 
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
+import { vendorSources, importVendorProducts } from "../controllers/vendorProduct.controller.js";
 
 import {
   createProduct,
@@ -33,6 +34,17 @@ const router = express.Router();
 
 router.get("/dropdown-options", verifyJWT, getDropdownOptions);
 router.post("/dropdown-options", verifyJWT, saveDropdownOption);
+
+router.route("/import-amazon")
+  .all(verifyJWT, requirePermission("settings/manage-product", "create"))
+  .get(vendorSources)
+  .post(importVendorProducts);
+
+router.post("/import-amazon/masters", verifyJWT, requirePermission("settings/manage-product", "create"),
+  (req, res, next) => {
+    if (!req.body?.selection) return res.status(400).json({ message: "Enter at least one Master SKU." });
+    return importVendorProducts(req, res, next);
+  });
 
 router.post("/import-excel", verifyJWT, requirePermission("settings/manage-product", "create"), excelUpload.single("file"), importProductsFromExcel);
 

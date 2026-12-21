@@ -3,6 +3,7 @@ import { getSpApiCatalogItem, searchSpApiCatalogItems } from "./spApiProducts.se
 import { amazonLogger } from "../common/logger.js";
 import { getIO } from "../../../socket/socket.js";
 import { MARKETPLACE_IDS } from "../common/constants.js";
+import { loadCategoryHsnLookup, resolveCategoryHsn } from "./categoryHsn.js";
 
 /**
  * Synchronizes and enriches products with Amazon Catalog & Listings data.
@@ -79,6 +80,7 @@ export async function syncAmazonProducts({
   let totalFailed = 0;
 
   try {
+    const hsnLookup = await loadCategoryHsnLookup(prisma, userId, ["Amazon Marketplace"]);
     for (const asin of targetAsins) {
       totalProcessed++;
       try {
@@ -92,6 +94,9 @@ export async function syncAmazonProducts({
         const title = summary.itemName || `Amazon Product (${asin})`;
         const brand = summary.brand || "Amazon Brand";
         const imageUrl = catalogItem.images?.[0]?.images?.[0]?.link || null;
+        const rawCategory = summary.productType || catalogItem.productTypes?.[0]?.productType || "";
+        const category = rawCategory ? rawCategory.replaceAll("_", " ").trim() : "Amazon Marketplace";
+        const resolvedHsn = resolveCategoryHsn(category, hsnLookup);
 
         // Check if Product exists with this ASIN
         let product = await prisma.product.findFirst({
@@ -109,6 +114,7 @@ export async function syncAmazonProducts({
               productName: product.productName || title,
               brand: product.brand || brand,
               imageUrl: product.imageUrl || imageUrl,
+              hsnCode: product.hsnCode || resolveCategoryHsn(product.category || category, hsnLookup) || undefined,
               asin,
             },
           });
@@ -122,7 +128,8 @@ export async function syncAmazonProducts({
               masterSku: asin,
               asin,
               brand,
-              category: "Amazon Marketplace",
+              category,
+              hsnCode: resolvedHsn,
               imageUrl,
               variants: {
                 create: {
