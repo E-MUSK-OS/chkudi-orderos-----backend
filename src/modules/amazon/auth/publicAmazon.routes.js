@@ -21,7 +21,7 @@ const vendorFilter = userId => ({ userId, marketplace: { marketplaceCode: "AMAZO
 
 router.use(verifyJWT, (req, res, next) => {
   res.set("Cache-Control", "no-store");
-  if (!req.user.id || req.actualUserId !== req.user.id || !req.user.isVerified) return res.sendStatus(403);
+  if (!req.user.id || !req.user.isVerified) return res.sendStatus(403);
   next();
 });
 

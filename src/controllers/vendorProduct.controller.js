@@ -1,4 +1,4 @@
-﻿import { z } from "zod";
+import { z } from "zod";
 import prisma from "../config/prisma.js";
 import { setTimeout as delay } from "node:timers/promises";
 import { publicConfig, readPublicToken } from "../modules/amazon/auth/publicPolicy.js";
@@ -25,8 +25,8 @@ async function sources(userId) {
 
 export async function vendorSources(req, res, next) {
   try {
-    const owner = req.actualUserId === req.user.id && req.user.isVerified;
-    res.set("Cache-Control", "no-store").json({ sources: owner ? await sources(req.user.id) : [] });
+    const verified = Boolean(req.user?.id && req.user.isVerified);
+    res.set("Cache-Control", "no-store").json({ sources: verified ? await sources(req.user.id) : [] });
   } catch (error) { next(error); }
 }
 
@@ -62,9 +62,9 @@ async function vendorSession(account) {
 }
 
 export async function importVendorProducts(req, res, next) {
-  const userId = req.user.id;
-  if (!userId || req.actualUserId !== userId || !req.user.isVerified) {
-    return res.status(403).json({ message: "Only the verified Vendor account owner can import listings." });
+  const userId = req.user?.id;
+  if (!userId || !req.user.isVerified) {
+    return res.status(403).json({ message: "Only verified workspace accounts can import listings." });
   }
   const request = requestSchema.safeParse(req.body);
   if (!request.success) return res.status(400).json({ message: "Invalid import page." });

@@ -100,19 +100,19 @@ test("large searches split before writes and invalid responses fail visibly", as
   await assert.rejects(importPage(request, async () => ({})), /Invalid listings/);
 });
 
-test("workspace staff cannot discover or import the owner's Vendor listings", async () => {
+test("unverified workspace accounts cannot discover or import Vendor listings, while verified staff pass auth", async () => {
   const { vendorSources, importVendorProducts } = await import("../../src/controllers/vendorProduct.controller.js");
-  const req = { actualUserId: "staff", user: { id: "owner", isVerified: true } };
+  const unverifiedReq = { actualUserId: "staff", user: { id: "owner", isVerified: false } };
   const res = {
     set() { return this; },
     status(code) { this.code = code; return this; },
     json(value) { this.body = value; },
   };
-  await vendorSources(req, res, assert.fail);
+  await vendorSources(unverifiedReq, res, assert.fail);
   assert.deepEqual(res.body, { sources: [] });
-  await importVendorProducts(req, res, assert.fail);
+  await importVendorProducts(unverifiedReq, res, assert.fail);
   assert.equal(res.code, 403);
-  await importVendorProducts({ ...req, actualUserId: "owner", body: { ...request, accountId: "a", code: ".." } }, res, assert.fail);
+  await importVendorProducts({ actualUserId: "staff", user: { id: "owner", isVerified: true }, body: { ...request, accountId: "a", code: ".." } }, res, assert.fail);
   assert.equal(res.code, 400);
 });
 

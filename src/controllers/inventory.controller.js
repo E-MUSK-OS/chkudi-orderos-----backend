@@ -8,6 +8,13 @@ import {
   importInventoryService,
   uploadCurrentStockFromExcelService,
 } from "../services/inventory.service.js";
+import {
+  getActiveCountSessionService,
+  startCountSessionService,
+  recordCountSessionVariantService,
+  completeCountSessionService,
+  getCountSessionsReportService,
+} from "../services/stockCountSession.service.js";
 
 import {
   updateInventorySchema,
@@ -212,6 +219,78 @@ export const uploadCurrentStock = async (req, res, next) => {
       message: `Current Stock updated for ${result.updatedCount} inventory record(s).`,
       data: result,
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getActiveCountSession = async (req, res, next) => {
+  try {
+    const session = await getActiveCountSessionService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+    );
+    return res.status(200).json({ success: true, data: session });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const startCountSession = async (req, res, next) => {
+  try {
+    const session = await startCountSessionService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+      req.body || {},
+    );
+    return res.status(200).json({
+      success: true,
+      message: "Stock counting session started.",
+      data: session,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const recordCountSessionVariant = async (req, res, next) => {
+  try {
+    const session = await recordCountSessionVariantService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+      req.params.sessionId,
+      req.body || {},
+    );
+    return res.status(200).json({ success: true, data: session });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const completeCountSession = async (req, res, next) => {
+  try {
+    const session = await completeCountSessionService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+      req.params.sessionId,
+    );
+    return res.status(200).json({
+      success: true,
+      message: "Stock counting session completed.",
+      data: session,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getCountSessionsReport = async (req, res, next) => {
+  try {
+    const report = await getCountSessionsReportService(
+      req.user.id,
+      req.query || {},
+    );
+    return res.status(200).json({ success: true, data: report });
   } catch (error) {
     next(error);
   }

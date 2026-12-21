@@ -12,6 +12,11 @@ import {
   exportInventory,
   importInventory,
   uploadCurrentStock,
+  getActiveCountSession,
+  startCountSession,
+  recordCountSessionVariant,
+  completeCountSession,
+  getCountSessionsReport,
 } from "../controllers/inventory.controller.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
 
@@ -30,6 +35,13 @@ router.get("/export", verifyJWT, requirePermission("products/inventory", "read")
 router.post("/import", verifyJWT, requirePermission("products/inventory", "create"), excelUpload.single("file"), importInventory);
 
 router.post("/upload-current-stock", verifyJWT, requirePermission("products/inventory", "update"), excelUpload.single("file"), uploadCurrentStock);
+
+// Stock Count Session Timing & Admin Report
+router.get("/count-sessions/active", verifyJWT, requirePermission("products/inventory", "read"), getActiveCountSession);
+router.post("/count-sessions/start", verifyJWT, requirePermission("products/inventory", "update"), startCountSession);
+router.post("/count-sessions/:sessionId/record", verifyJWT, requirePermission("products/inventory", "update"), recordCountSessionVariant);
+router.post("/count-sessions/:sessionId/complete", verifyJWT, requirePermission("products/inventory", "update"), completeCountSession);
+router.get("/count-sessions/report", verifyJWT, requirePermission("products/inventory", "read"), getCountSessionsReport);
 
 // Get Inventory By Id
 router.get("/:id", verifyJWT, requirePermission("products/inventory", "read"), getInventoryById);
