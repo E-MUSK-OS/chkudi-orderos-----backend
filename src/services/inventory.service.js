@@ -14,6 +14,47 @@ import { AppError } from "../utils/AppError.js";
 import prisma from "../config/prisma.js";
 import { checkInventoryNotifications } from "./inventoryNotification.service.js";
 import { hasActiveCountSessionForOwner } from "./stockCountSession.service.js";
+import { updateMyntraInventoryService } from "./myntraOrder.service.js";
+
+const isMyntraMarketplaceEnabled = (marketplace) => {
+  const raw = String(marketplace || "").trim().toUpperCase();
+  if (!raw) return false;
+  const tokens = raw.split(",").map((t) => t.trim()).filter(Boolean);
+  return tokens.some(
+    (t) =>
+      t === "MYNTRA" ||
+      t === "ALL" ||
+      t === "ALL MARKETPLACE" ||
+      t === "ALL MARKETPLACES"
+  );
+};
+
+const pushMyntraInventoryBestEffort = async (
+  userId,
+  entries,
+  { isAsync = false } = {}
+) => {
+  if (!userId || !Array.isArray(entries) || entries.length === 0) return;
+  const cleanEntries = entries
+    .map((e) => ({
+      sku: String(e?.sku ?? e?.skuCode ?? "").trim(),
+      store_code: String(e?.store_code ?? e?.warehouseId ?? "WH1").trim() || "WH1",
+      quantity: Math.max(0, Number(e?.quantity ?? e?.count ?? 0)),
+      processingSla: Number(e?.processingSla ?? (isAsync ? 5 : 3)),
+    }))
+    .filter((e) => Boolean(e.sku));
+
+  if (cleanEntries.length === 0) return;
+
+  try {
+    await updateMyntraInventoryService(userId, {
+      entries: cleanEntries,
+      isAsync,
+    });
+  } catch (err) {
+    console.warn("[Myntra Inventory Auto-Sync]", err?.message || err);
+  }
+};
 
 export const syncProductInventoryService = async (
   productId,
@@ -91,8 +132,12 @@ export const syncProductInventoryService = async (
     const targetWarehouses = hasCustomAllocations
       ? warehouses.filter((w) => allocationMap.has(w.id))
       : warehouses;
+    const myntraEntries = [];
 
     for (const variant of variants) {
+      const myntraSku = isMyntraMarketplaceEnabled(product.marketplace)
+        ? String(variant.myntraSku || product.myntraSku || "").trim()
+        : "";
       for (const warehouse of targetWarehouses) {
         const customAlloc = allocationMap.get(warehouse.id);
         const targetStock = customAlloc ? customAlloc.openingStock : openingStock;
@@ -127,6 +172,13 @@ export const syncProductInventoryService = async (
             targetStock,
             created.id,
           );
+          if (myntraSku) {
+            myntraEntries.push({
+              skuCode: myntraSku,
+              warehouseId: warehouse.warehouseCode || "WH1",
+              count: targetStock,
+            });
+          }
         } else if (customAlloc) {
           await tx.productInventory.update({
             where: { id: existing.id },
@@ -140,8 +192,19 @@ export const syncProductInventoryService = async (
             customAlloc.openingStock,
             existing.id,
           );
+          if (myntraSku) {
+            myntraEntries.push({
+              skuCode: myntraSku,
+              warehouseId: warehouse.warehouseCode || "WH1",
+              count: customAlloc.openingStock,
+            });
+          }
         }
       }
+    }
+
+    if (myntraEntries.length > 0) {
+      await pushMyntraInventoryBestEffort(userId, myntraEntries);
     }
   } catch (err) {
     console.error(`syncProductInventoryService error for product ${productId}:`, err);
@@ -159,7 +222,8 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
         select: {
           id: true,
           productId: true,
-          product: { select: { openingStock: true, reorderLevelStock: true } },
+          myntraSku: true,
+          product: { select: { openingStock: true, reorderLevelStock: true, myntraSku: true, marketplace: true } },
           inventories: { select: { warehouseId: true } },
         },
       }),
@@ -182,11 +246,15 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
 
     const toCreate = [];
     const createdVariantIds = new Set();
+    const myntraEntries = [];
 
     for (const v of variants) {
       const existingWhIds = new Set((v.inventories || []).map((inv) => inv.warehouseId));
       const openingStock = Number(v.product?.openingStock) || 0;
       const reorderLevel = Number(v.product?.reorderLevelStock) || 10;
+      const myntraSku = isMyntraMarketplaceEnabled(v.product?.marketplace)
+        ? String(v.myntraSku || v.product?.myntraSku || "").trim()
+        : "";
 
       for (const w of warehouses) {
         if (!existingWhIds.has(w.id)) {
@@ -201,6 +269,13 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
             reorderLevel,
           });
           createdVariantIds.add(v.id);
+          if (myntraSku) {
+            myntraEntries.push({
+              skuCode: myntraSku,
+              warehouseId: w.warehouseCode || "WH1",
+              count: openingStock,
+            });
+          }
         }
       }
     }
@@ -220,6 +295,10 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
           AND "totalStock" = 0
           AND "availableStock" > 0
       `;
+
+      if (myntraEntries.length > 0) {
+        await pushMyntraInventoryBestEffort(userId, myntraEntries, { isAsync: true });
+      }
     }
   } catch (err) {
     console.error("syncManyProductsInventoryService error:", err);
@@ -465,7 +544,9 @@ export const adjustInventoryService = async (id, userId, data) => {
   // Transaction
   // ======================================================
 
-  return await prisma.$transaction(async (tx) => {
+  let myntraSyncEntry = null;
+
+  const updatedResult = await prisma.$transaction(async (tx) => {
     // ======================================================
     // Get Inventory
     // ======================================================
@@ -522,6 +603,7 @@ export const adjustInventoryService = async (id, userId, data) => {
         id: updatedInventory.id,
       },
       include: {
+        warehouse: true,
         productVariant: {
           include: {
             product: true,
@@ -566,8 +648,31 @@ export const adjustInventoryService = async (id, userId, data) => {
     );
     */
 
+    const myntraSku = isMyntraMarketplaceEnabled(
+      inventoryWithRelations?.productVariant?.product?.marketplace
+    )
+      ? String(
+          inventoryWithRelations?.productVariant?.myntraSku ||
+            inventoryWithRelations?.productVariant?.product?.myntraSku ||
+            ""
+        ).trim()
+      : "";
+    if (myntraSku) {
+      myntraSyncEntry = {
+        skuCode: myntraSku,
+        warehouseId: inventoryWithRelations?.warehouse?.warehouseCode || "WH1",
+        count: availableStock,
+      };
+    }
+
     return updatedInventory;
   });
+
+  if (myntraSyncEntry) {
+    await pushMyntraInventoryBestEffort(userId, [myntraSyncEntry]);
+  }
+
+  return updatedResult;
 };
 
 export const createInventoryService = async (
@@ -965,7 +1070,7 @@ export const importInventoryService = async (userId, file) => {
   // Transaction
   // ======================================================
 
-  return await prisma.$transaction(
+  const txResult = await prisma.$transaction(
     async (tx) => {
       // ======================================================
       // Fetch All Inventories (Single Query)
@@ -1010,6 +1115,13 @@ export const importInventoryService = async (userId, file) => {
             select: {
               id: true,
               variantSku: true,
+              myntraSku: true,
+              product: {
+                select: {
+                  myntraSku: true,
+                  marketplace: true,
+                },
+              },
             },
           },
         },
@@ -1032,6 +1144,7 @@ export const importInventoryService = async (userId, file) => {
       let failed = 0;
 
       const errors = [];
+      const myntraEntries = [];
 
       // ======================================================
       // Update Rows
@@ -1148,6 +1261,23 @@ export const importInventoryService = async (userId, file) => {
         //   });
         // }
 
+        const myntraSku = isMyntraMarketplaceEnabled(
+          inventory.productVariant?.product?.marketplace
+        )
+          ? String(
+              inventory.productVariant?.myntraSku ||
+                inventory.productVariant?.product?.myntraSku ||
+                ""
+            ).trim()
+          : "";
+        if (myntraSku) {
+          myntraEntries.push({
+            skuCode: myntraSku,
+            warehouseId: inventory.warehouse?.warehouseCode || "WH1",
+            count: row.availableStock,
+          });
+        }
+
         updated++;
       }
 
@@ -1156,6 +1286,7 @@ export const importInventoryService = async (userId, file) => {
         updated,
         failed,
         errors,
+        myntraEntries,
       };
     },
     {
@@ -1163,6 +1294,19 @@ export const importInventoryService = async (userId, file) => {
       timeout: 30000,
     },
   );
+
+  if (txResult?.myntraEntries?.length > 0) {
+    await pushMyntraInventoryBestEffort(userId, txResult.myntraEntries, {
+      isAsync: true,
+    });
+  }
+
+  return {
+    totalRows: txResult.totalRows,
+    updated: txResult.updated,
+    failed: txResult.failed,
+    errors: txResult.errors,
+  };
 };
 
 const REQUIRED_CURRENT_STOCK_COLUMNS = ["MarketplaceASIN", "MarketplaceReservedCurrentStock"];
@@ -1274,6 +1418,45 @@ export const uploadCurrentStockFromExcelService = async (
         userId,
       );
       updatedCount = Number(count || 0);
+    }
+
+    const updatedInventories = await prisma.productInventory.findMany({
+      where: {
+        userId,
+        productVariantId: { in: variantIds },
+        ...(warehouseId ? { warehouseId } : {}),
+      },
+      select: {
+        availableStock: true,
+        warehouse: { select: { warehouseCode: true } },
+        productVariant: {
+          select: {
+            myntraSku: true,
+            product: { select: { myntraSku: true, marketplace: true } },
+          },
+        },
+      },
+    });
+
+    const myntraEntries = updatedInventories
+      .filter((inv) =>
+        isMyntraMarketplaceEnabled(inv.productVariant?.product?.marketplace)
+      )
+      .map((inv) => ({
+        skuCode: String(
+          inv.productVariant?.myntraSku ||
+            inv.productVariant?.product?.myntraSku ||
+            ""
+        ).trim(),
+        warehouseId: inv.warehouse?.warehouseCode || "WH1",
+        count: inv.availableStock ?? 0,
+      }))
+      .filter((e) => Boolean(e.skuCode));
+
+    if (myntraEntries.length > 0) {
+      await pushMyntraInventoryBestEffort(userId, myntraEntries, {
+        isAsync: true,
+      });
     }
   }
 

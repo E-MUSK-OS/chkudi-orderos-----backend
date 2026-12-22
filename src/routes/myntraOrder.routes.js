@@ -130,6 +130,9 @@ router.get("/partner/v3/stores/fetch_status", verifyJWT, fetchMyntraStoreWhStatu
 router.use("/partner", partnerRouter);
 
 // Myntra Mock Testing Lifecycle & Return Routes
+router.post("/failureinventory/update", verifyJWT, registerMyntraFailureInventoryController);
+router.put("/sku", verifyJWT, upsertMyntraSkusController);
+router.put("/warehouse", verifyJWT, upsertMyntraWarehouseSkusController);
 router.put("/mock/packet/:packetId/:action", verifyJWT, triggerMyntraMockPacketEventController);
 router.put("/mock/order/:sellerOrderId/:action", verifyJWT, triggerMyntraMockOrderEventController);
 router.post("/mock/return", verifyJWT, triggerMyntraMockReturnController);

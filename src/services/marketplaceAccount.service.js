@@ -66,6 +66,23 @@ export const createMarketplaceAccountService = async (
 // ======================= GET MARKETPLACE ACCOUNTS ================================
 // ==================================================================================
 
+import { encryptToken, decryptToken } from "../modules/amazon/common/crypto.js";
+
+function encryptMyntraSecret(secret) {
+  if (!secret) return "";
+  if (String(secret).startsWith("enc:")) return String(secret);
+  return `enc:${encryptToken(String(secret))}`;
+}
+
+function decryptMyntraSecret(stored) {
+  if (!stored) return "";
+  const val = String(stored);
+  if (val.startsWith("enc:")) {
+    return decryptToken(val.slice(4)) || "";
+  }
+  return val;
+}
+
 function sanitizeMarketplaceAccountForClient(acc) {
   if (!acc?.connection?.credentials || typeof acc.connection.credentials !== "object") {
     return acc;
@@ -77,13 +94,15 @@ function sanitizeMarketplaceAccountForClient(acc) {
       ? `${rawMerchant.slice(0, 2)}${".".repeat(rawMerchant.length - 4)}${rawMerchant.slice(-2)}`
       : rawMerchant;
 
+  const decryptedSecretKey = decryptMyntraSecret(creds.secretKey);
+
   return {
     ...acc,
     connection: {
       ...acc.connection,
       credentials: {
         ...(maskedMerchantId ? { merchantId: maskedMerchantId } : {}),
-        ...(creds.secretKey ? { secretKey: "••••••••••••" } : {}),
+        ...(decryptedSecretKey ? { secretKey: decryptedSecretKey } : {}),
         ...(creds.tenantKey ? { tenantKey: creds.tenantKey } : {}),
       },
     },
@@ -98,6 +117,12 @@ export const getMarketplaceAccountsService = async (
     ...query,
     userId,
   });
+  if (Array.isArray(res?.marketplaceAccounts)) {
+    return {
+      ...res,
+      marketplaceAccounts: res.marketplaceAccounts.map(sanitizeMarketplaceAccountForClient),
+    };
+  }
   if (Array.isArray(res?.accounts)) {
     return {
       ...res,
@@ -384,7 +409,7 @@ export const connectMyntraAccountService = async (
     userName,
     credentials: {
       merchantId,
-      secretKey,
+      secretKey: encryptMyntraSecret(secretKey),
       tenantKey,
       gateway: successGateway,
     },
@@ -581,7 +606,7 @@ export const refreshMyntraToken = async (connectionContext) => {
       connection.credentials && typeof connection.credentials === "object"
         ? connection.credentials
         : {};
-    const secretKey = creds.secretKey || "";
+    const secretKey = decryptMyntraSecret(creds.secretKey);
     if (!secretKey) {
       throw new Error(`Myntra token refresh failed on ${gateway}. Please reconnect Myntra in Profile.`);
     }
