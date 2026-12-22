@@ -289,3 +289,17 @@ export const getCountSessionsReportService = async (
     },
   };
 };
+
+export const deleteCountSessionService = async (ownerId, sessionId) => {
+  await ensureStockCountTable();
+  const deleted = await prisma.$executeRawUnsafe(
+    `DELETE FROM "StockCountSession"
+     WHERE "id" = $1 AND "ownerId" = $2`,
+    sessionId,
+    ownerId,
+  );
+  if (!deleted) {
+    throw new AppError("Stock count session not found.", 404);
+  }
+  return { id: sessionId };
+};

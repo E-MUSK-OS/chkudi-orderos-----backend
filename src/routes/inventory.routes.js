@@ -19,6 +19,7 @@ import {
   recordCountSessionVariant,
   completeCountSession,
   getCountSessionsReport,
+  deleteCountSession,
 } from "../controllers/inventory.controller.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
 
@@ -51,6 +52,7 @@ router.post("/count-sessions/start", verifyJWT, countingAccess("update"), startC
 router.post("/count-sessions/:sessionId/record", verifyJWT, countingAccess("update"), recordCountSessionVariant);
 router.post("/count-sessions/:sessionId/complete", verifyJWT, countingAccess("update"), completeCountSession);
 router.get("/count-sessions/report", verifyJWT, requirePermission("products/inventory", "read"), getCountSessionsReport);
+router.delete("/count-sessions/:sessionId", verifyJWT, requirePermission("products/inventory", "delete"), deleteCountSession);
 
 // Get Inventory By Id
 router.get("/:id", verifyJWT, requirePermission("products/inventory", "read"), getInventoryById);

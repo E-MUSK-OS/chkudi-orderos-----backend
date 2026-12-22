@@ -16,6 +16,7 @@ import {
   recordCountSessionVariantService,
   completeCountSessionService,
   getCountSessionsReportService,
+  deleteCountSessionService,
 } from "../services/stockCountSession.service.js";
 
 import {
@@ -314,6 +315,18 @@ export const getCountSessionsReport = async (req, res, next) => {
       req.query || {},
     );
     return res.status(200).json({ success: true, data: report });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const deleteCountSession = async (req, res, next) => {
+  try {
+    await deleteCountSessionService(req.user.id, req.params.sessionId);
+    return res.status(200).json({
+      success: true,
+      message: "Stock count report deleted.",
+    });
   } catch (error) {
     next(error);
   }

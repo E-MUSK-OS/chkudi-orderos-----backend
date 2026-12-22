@@ -1,4 +1,4 @@
-import { packingStatus, processingReport } from "../services/amazonProcessingReport.service.js";
+import { packingStatus, processingReport, deleteProcessingReportRun } from "../services/amazonProcessingReport.service.js";
 import { Router } from "express";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
@@ -33,6 +33,7 @@ router.use(verifyJWT);
 
 const handle = fn => (req, res, next) => fn(req, res).catch(next);
 router.get("/processing-report", requirePermission("report/order-processing", "read"), handle(processingReport));
+router.delete("/processing-report/:batchId", requirePermission("report/order-processing", "delete"), handle(deleteProcessingReportRun));
 router.get("/batches/:id/packing", requirePermission("order-process/amazon/order-process", "read"), handle(packingStatus));
 
 // ==========================================

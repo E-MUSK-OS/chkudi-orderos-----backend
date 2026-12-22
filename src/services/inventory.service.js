@@ -1166,7 +1166,7 @@ export const importInventoryService = async (userId, file) => {
 };
 
 const REQUIRED_CURRENT_STOCK_COLUMNS = ["MarketplaceASIN", "MarketplaceReservedCurrentStock"];
-const REQUIRED_DOWNLOADED_STOCK_COLUMNS = ["ASIN", "Current Stock"];
+const REQUIRED_DOWNLOADED_STOCK_COLUMNS = ["Current Stock"];
 
 export const uploadCurrentStockFromExcelService = async (
   userId,
@@ -1208,11 +1208,16 @@ export const uploadCurrentStockFromExcelService = async (
   const missingDownloadedCols = REQUIRED_DOWNLOADED_STOCK_COLUMNS.filter(
     (col) => !headerRow.includes(col),
   );
+  const hasIdentifierCol =
+    headerRow.includes("ASIN") ||
+    headerRow.includes("Myntra SKU") ||
+    headerRow.includes("MyntraSKU");
   const isMarketplaceFormat = missingMarketplaceCols.length === 0;
-  const isDownloadedFormat = missingDownloadedCols.length === 0;
+  const isDownloadedFormat = missingDownloadedCols.length === 0 && hasIdentifierCol;
   if (!isMarketplaceFormat && !isDownloadedFormat) {
+    const missing = [...missingDownloadedCols, ...(hasIdentifierCol ? [] : ["ASIN or Myntra SKU"])];
     throw new AppError(
-      `Invalid Excel format. Missing required column(s): ${missingDownloadedCols.join(", ")}`,
+      `Invalid Excel format. Missing required column(s): ${missing.join(", ")}`,
       400,
     );
   }
@@ -1224,7 +1229,7 @@ export const uploadCurrentStockFromExcelService = async (
 
   const products = await prisma.product.findMany({
     where: { userId },
-    select: { variants: { select: { id: true, asin: true } } },
+    select: { variants: { select: { id: true, asin: true, myntraSku: true } } },
   });
 
   const { updatesByVariantId, unmatchedAsins, skippedMultiAsinCount, missingAsinCount } =

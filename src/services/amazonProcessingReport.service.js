@@ -122,3 +122,13 @@ export async function processingReport(req, res) {
     ORDER BY r."startedAt" DESC`;
   res.json({ success: true, data, serverTime: new Date() });
 }
+
+export async function deleteProcessingReportRun(req, res) {
+  await ensureProcessingReport();
+  const deleted = await prisma.$executeRaw`DELETE FROM "AmazonProcessingRun"
+    WHERE "ownerId" = ${req.user.id} AND "batchId" = ${req.params.batchId}`;
+  if (!deleted) {
+    throw new AppError("Processing report record not found.", 404);
+  }
+  res.json({ success: true, message: "Report deleted." });
+}
