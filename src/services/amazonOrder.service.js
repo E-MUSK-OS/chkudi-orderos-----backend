@@ -26,11 +26,15 @@ import {
 } from "../repositories/orderProcessTotal.repository.js";
 import { getIO } from "../socket/socket.js";
 
-export const savePrintedOrdersService = async (userId, orders, batchId) => {
+export const savePrintedOrdersService = async (userId, orders, batchId, staffId = userId) => {
   if (!Array.isArray(orders) || orders.length === 0) {
     return { count: 0, orders: [] };
   }
   const saved = await savePrintedAmazonOrders(userId, orders, batchId);
+
+  if (batchId && saved.length) {
+    await updateBatchPrintedOrders(userId, batchId, staffId);
+  }
 
   // Sync today's daily summary after saving printed orders
   try {
@@ -46,14 +50,6 @@ export const savePrintedOrdersService = async (userId, orders, batchId) => {
       .emit("orderProcessSummaryUpdated", { userId, date: todayStr });
   } catch (e) {
     console.warn("Failed to sync daily summary after savePrintedOrders:", e);
-  }
-
-  if (batchId) {
-    try {
-      await updateBatchPrintedOrders(userId, batchId);
-    } catch (e) {
-      console.warn("Failed to update batch printed orders in summary:", e);
-    }
   }
 
   if (saved.length > 0) {
@@ -99,15 +95,16 @@ export const getAmazonOrdersService = async ({
 
 export const updatePackingScanStatusService = async ({
   userId,
+  staffId = userId,
   id,
   awb,
   status = "SCANNED",
 }) => {
   let updated = null;
   if (id) {
-    updated = await updatePackingScanStatusById(userId, id, status);
+    updated = await updatePackingScanStatusById(userId, id, status, staffId);
   } else if (awb) {
-    updated = await updatePackingScanStatusByAwb(userId, awb, status);
+    updated = await updatePackingScanStatusByAwb(userId, awb, status, staffId);
   } else {
     throw new Error("Either id or awb is required to update packing scan status");
   }

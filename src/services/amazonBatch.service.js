@@ -28,6 +28,8 @@ const buildFileUrl = (baseUrl, relativePath) => {
  */
 export const saveBatchService = async ({
   userId,
+  staffId,
+  receivedAt,
   summary,
   results,
   uploadedFiles,
@@ -148,6 +150,8 @@ export const saveBatchService = async ({
   // Save to database
   const batch = await createAmazonProcessBatch({
     userId,
+    staffId,
+    receivedAt,
     batchNumber,
     batchDate,
     summary,

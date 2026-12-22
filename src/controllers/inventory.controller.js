@@ -1,5 +1,7 @@
 import {
   getInventoriesService,
+  getCountCatalogService,
+  getCountStockService,
   getInventoryByIdService,
   updateInventoryService,
   adjustInventoryService,
@@ -24,6 +26,26 @@ import {
 // ==================================================================================
 // ============================== GET INVENTORIES ===================================
 // ==================================================================================
+
+export const getCountCatalog = async (req, res, next) => {
+  try {
+    const data = await getCountCatalogService(req.user.id);
+    res.json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getCountStock = async (req, res, next) => {
+  try {
+    const { inventories, pagination } = await getCountStockService(
+      req.user.id, req.query.warehouseId, req.query.page,
+    );
+    res.json({ success: true, data: inventories, pagination });
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const getInventories = async (req, res, next) => {
   try {

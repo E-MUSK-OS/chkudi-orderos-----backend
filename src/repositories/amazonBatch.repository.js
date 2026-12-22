@@ -1,3 +1,4 @@
+import { ensureProcessingReport, startRun, finishPrintedBatch } from "../services/amazonProcessingReport.service.js";
 import prisma from "../config/prisma.js";
 import fs from "fs";
 import path from "path";
@@ -29,6 +30,8 @@ export const calculateSeventhDay6Pm = (createdAt = new Date()) => {
  */
 export const createAmazonProcessBatch = async ({
   userId,
+  staffId = userId,
+  receivedAt,
   batchNumber,
   batchDate,
   summary,
@@ -45,8 +48,7 @@ export const createAmazonProcessBatch = async ({
   const mismatchCount = Number(summary?.mismatchCount || 0);
   const matchPercentage = Number(summary?.matchPercentage || 0);
 
-  const created = await prisma.amazonProcessBatch.create({
-    data: {
+  const data = {
       userId,
       batchNumber: batchNumber || `BATCH-${istNow.toISOString().slice(0, 10).replace(/-/g, "")}-${Math.floor(1000 + Math.random() * 9000)}`,
       batchDate: batchDate ? getIstDate(new Date(batchDate)) : istNow,
@@ -71,10 +73,13 @@ export const createAmazonProcessBatch = async ({
       createdAt: istNow,
       updatedAt: istNow,
       expiresAt,
-    },
+  };
+  await ensureProcessingReport();
+  return prisma.$transaction(async (tx) => {
+    const batch = await tx.amazonProcessBatch.create({ data });
+    await startRun(tx, batch, staffId, now, receivedAt);
+    return batch;
   });
-
-  return created;
 };
 
 /**
@@ -232,7 +237,7 @@ export const getAmazonProcessBatchById = async (userId, batchId) => {
       const hasAwbMatch = rAwb && rAwb !== "N/A" && rAwb !== "-" && printedAwbs.has(rAwb);
       const hasOrderMatch = rOrderId && rOrderId !== "N/A" && rOrderId !== "-" && printedOrderIds.has(rOrderId);
 
-      if ((hasAwbMatch || hasOrderMatch) && typeof r.index === "number") {
+      if ((hasAwbMatch || ((!rAwb || rAwb === "N/A" || rAwb === "-") && hasOrderMatch)) && typeof r.index === "number") {
         correctedIndices.add(r.index);
       }
     });
@@ -275,7 +280,7 @@ export const updateAmazonBatchFiles = async (userId, batchId, fileUrls = {}, fil
 /**
  * Update printed orders and count inside an Amazon batch's summary JSON
  */
-export const updateBatchPrintedOrders = async (userId, batchId) => {
+export const updateBatchPrintedOrders = async (userId, batchId, staffId) => {
   if (!batchId) return null;
 
   const batch = await prisma.amazonProcessBatch.findFirst({
@@ -345,7 +350,7 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
       const hasAwbMatch = rAwb && rAwb !== "N/A" && rAwb !== "-" && printedAwbs.has(rAwb);
       const hasOrderMatch = rOrderId && rOrderId !== "N/A" && rOrderId !== "-" && printedOrderIds.has(rOrderId);
 
-      if ((hasAwbMatch || hasOrderMatch) && typeof r.index === "number") {
+      if ((hasAwbMatch || ((!rAwb || rAwb === "N/A" || rAwb === "-") && hasOrderMatch)) && typeof r.index === "number") {
         printedIndices.add(r.index);
       }
     });
@@ -361,12 +366,15 @@ export const updateBatchPrintedOrders = async (userId, batchId) => {
     printedIndices: Array.from(printedIndices),
   };
 
-  const updated = await prisma.amazonProcessBatch.update({
-    where: { id: batch.id },
-    data: { summary: updatedSummary },
+  await ensureProcessingReport();
+  return prisma.$transaction(async tx => {
+    const updated = await tx.amazonProcessBatch.update({
+      where: { id: batch.id },
+      data: { summary: updatedSummary },
+    });
+    await finishPrintedBatch(tx, userId, batch.id, staffId, batch.results, printedIndices);
+    return updated;
   });
-
-  return updated;
 };
 
 /**

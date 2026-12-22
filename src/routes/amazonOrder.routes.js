@@ -1,3 +1,4 @@
+import { packingStatus, processingReport } from "../services/amazonProcessingReport.service.js";
 import { Router } from "express";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
@@ -29,6 +30,10 @@ import { requirePermission } from "../middleware/permission.middleware.js";
 const router = Router();
 
 router.use(verifyJWT);
+
+const handle = fn => (req, res, next) => fn(req, res).catch(next);
+router.get("/processing-report", requirePermission("report/order-processing", "read"), handle(processingReport));
+router.get("/batches/:id/packing", requirePermission("order-process/amazon/order-process", "read"), handle(packingStatus));
 
 // ==========================================
 // 7-Day History & Processed Batches Routes

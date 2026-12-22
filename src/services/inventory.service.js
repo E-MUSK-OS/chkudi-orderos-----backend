@@ -312,6 +312,39 @@ export const ensureAllUserProductsInventoryService = async (userId) => {
   }
 };
 
+// Counting needs identifiers and attributes, not product prices or warehouse contacts.
+export const getCountCatalogService = async (userId) => {
+  if (!userId) throw new AppError("User not found.", 401);
+  await ensureAllUserProductsInventoryService(userId);
+  const [warehouses, variants] = await Promise.all([
+    prisma.warehouse.findMany({
+      where: { userId },
+      select: { id: true, warehouseName: true, isActive: true, isDefault: true },
+      orderBy: { createdAt: "desc" },
+    }),
+    prisma.productVariant.findMany({
+      where: { product: { userId } },
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true, productId: true, variantSku: true, asin: true, myntraSku: true, fsnCode: true,
+        product: { select: { id: true, masterSku: true, productName: true, asin: true, colors: true, sizeList: true } },
+        attributes: { select: {
+          attributeValue: true, productAttribute: { select: { attributeName: true } },
+        } },
+      },
+    }),
+  ]);
+  return { warehouses, variants };
+};
+
+export const getCountStockService = async (userId, warehouseId, page) => {
+  if (!userId) throw new AppError("User not found.", 401);
+  if (typeof warehouseId !== "string" || !warehouseId.trim()) {
+    throw new AppError("Warehouse is required.", 400);
+  }
+  return getInventories({ userId, warehouseId, page, limit: 1000, counting: true });
+};
+
 export const getInventoriesService = async ({
   userId,
   warehouseId,

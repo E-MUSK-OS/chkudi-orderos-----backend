@@ -96,6 +96,7 @@ export const uploadChunkController = async (req, res, next) => {
  */
 export const processBatchController = async (req, res, next) => {
   try {
+    const receivedAt = Date.now();
     const { batchId } = req.params;
     const userId = req.user.id;
     let { summary, results, batchNumber, batchDate } = req.body;
@@ -197,6 +198,8 @@ export const processBatchController = async (req, res, next) => {
         }
 
         const batch = await saveBatchService({
+          receivedAt,
+          staffId: req.actualUserId || userId,
           userId,
           summary,
           results,

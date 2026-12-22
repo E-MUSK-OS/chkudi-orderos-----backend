@@ -133,6 +133,7 @@ export const deleteInventory = async (id, tx = prisma) => {
 
 export const getInventories = async ({
   userId,
+  counting = false,
 
   warehouseId,
 
@@ -358,8 +359,13 @@ export const getInventories = async ({
     prisma.productInventory.findMany({
       where,
 
-      include: inventoryInclude,
-
+      ...(counting ? {
+        select: {
+          id: true, totalStock: true, availableStock: true, reservedStock: true,
+          productVariant: { select: { id: true } },
+          warehouse: { select: { id: true, warehouseName: true } },
+        },
+      } : { include: inventoryInclude }),
       skip,
 
       take: currentLimit,

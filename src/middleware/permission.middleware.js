@@ -18,6 +18,7 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   "inventory/product/product-inventory": "products/inventory",
   "settings/update-inventory": "products/inventory",
   "/dashboard/settings/update-inventory": "products/inventory",
+  "update-inventory": "products/inventory",
   "settings/manage-product": "settings/manage-product",
   "settings/manage-product/product-profile": "settings/manage-product",
   "settings/manage-product/master-product-profile": "settings/manage-product",
@@ -73,7 +74,7 @@ const PERMISSION_ID_TO_PAGE_SLUG = {
   order_process_flipkart: "order-process/flipkart/order-process",
   order_process_myntra: "order-process/myntra/myntra-picklist",
   warehouse_inventory: "products/inventory",
-  settings_update_inventory: "products/inventory",
+  settings_update_inventory: "settings/update-inventory",
   sku_mapping: "settings/labels/label-print",
   barcode_labels: "settings/labels/label-config",
   settings_manage_users: "settings/manage-users",
@@ -118,10 +119,17 @@ export const requirePermission = (resourceId, action) => {
 
             const getCandidates = (p) => {
               if (!p || !p.id) return [];
+              const cleanId = p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
+              const cleanPath = (p.path || "").replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase();
+              const mapped =
+                PERMISSION_ID_TO_PAGE_SLUG[p.id] ||
+                PERMISSION_ID_TO_PAGE_SLUG[cleanId] ||
+                PERMISSION_ID_TO_PAGE_SLUG[cleanPath] ||
+                "";
               const raw = [
-                p.id.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase(),
-                (p.path || "").replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase(),
-                (PERMISSION_ID_TO_PAGE_SLUG[p.id] || "").replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase(),
+                cleanId,
+                cleanPath,
+                mapped.replace(/^\/dashboard\/?/, "").replace(/\/+$/, "").toLowerCase(),
               ];
               return Array.from(new Set(raw.filter(Boolean)));
             };

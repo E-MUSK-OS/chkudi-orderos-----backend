@@ -1,5 +1,18 @@
+import { ensureProcessingReport, recordScan } from "../services/amazonProcessingReport.service.js";
 import prisma from "../config/prisma.js";
 import { getIstDate, calculateSeventhDay6Pm } from "./amazonBatch.repository.js";
+
+async function updatePrintedOrder(args, previous, explicit) {
+  if (!explicit || previous.packingScanStatus !== "SCANNED") {
+    return prisma.amazonOrder.update(args);
+  }
+  await ensureProcessingReport();
+  return prisma.$transaction(async tx => {
+    const order = await tx.amazonOrder.update(args);
+    await recordScan(tx, order, null);
+    return order;
+  });
+}
 
 // In-memory mutex map to serialize concurrent print/save requests per user and AWB/OrderId
 const saveLocks = new Map();
@@ -199,7 +212,7 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
           ? "PENDING"
           : (primaryRecord.packingScanStatus || "PENDING");
 
-        const updated = await prisma.amazonOrder.update({
+        const updated = await updatePrintedOrder({
           where: { id: primaryRecord.id },
           data: {
             invoice: cleanInvoice && cleanInvoice !== "N/A" ? cleanInvoice : primaryRecord.invoice,
@@ -214,7 +227,7 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
             updatedAt: istNow,
             expiresAt,
           },
-        });
+        }, primaryRecord, isExplicitPrint);
         results.push(updated);
 
         if (typeof item.wrongPack === "boolean") {
@@ -262,7 +275,7 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
             });
             if (existing) {
               const targetStatus = isExplicitPrint ? "PENDING" : (existing.packingScanStatus || "PENDING");
-              const updated = await prisma.amazonOrder.update({
+              const updated = await updatePrintedOrder({
                 where: { id: existing.id },
                 data: {
                   invoice: cleanInvoice && cleanInvoice !== "N/A" ? cleanInvoice : existing.invoice,
@@ -276,7 +289,7 @@ export const savePrintedAmazonOrders = async (userId, orders, batchId) => {
                   updatedAt: istNow,
                   expiresAt,
                 },
-              });
+              }, existing, isExplicitPrint);
               results.push(updated);
             }
           } else {
@@ -418,7 +431,7 @@ export const getAmazonOrders = async ({
 /**
  * Update packingScanStatus strictly by Amazon AWB tracking barcode
  */
-export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNED") => {
+export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNED", staffId = userId) => {
   const cleanAwb = (awb || "").trim();
   if (!cleanAwb || cleanAwb.toUpperCase() === "N/A" || cleanAwb === "-") return null;
 
@@ -482,13 +495,7 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
     return { alreadyScanned: true, order };
   }
 
-  const updated = await prisma.amazonOrder.update({
-    where: { id: order.id },
-    data: {
-      packingScanStatus: status,
-      updatedAt: getIstDate(new Date()),
-    },
-  });
+  const updated = await saveScan(order, status, staffId);
 
   if (updated.wrongPack === undefined) {
     try {
@@ -507,18 +514,27 @@ export const updatePackingScanStatusByAwb = async (userId, awb, status = "SCANNE
 /**
  * Update packingScanStatus by ID
  */
-export const updatePackingScanStatusById = async (userId, id, status = "SCANNED") => {
+export const updatePackingScanStatusById = async (userId, id, status = "SCANNED", staffId = userId) => {
   const order = await prisma.amazonOrder.findFirst({
     where: { id, userId },
   });
 
   if (!order) return null;
 
-  return prisma.amazonOrder.update({
-    where: { id },
-    data: { packingScanStatus: status },
-  });
+  return saveScan(order, status, staffId);
 };
+
+async function saveScan(order, status, staffId) {
+  await ensureProcessingReport();
+  return prisma.$transaction(async tx => {
+    const updated = await tx.amazonOrder.update({
+      where: { id: order.id, userId: order.userId },
+      data: { packingScanStatus: status, updatedAt: getIstDate(new Date()) },
+    });
+    await recordScan(tx, updated, staffId);
+    return updated;
+  });
+}
 
 /**
  * Update wrongPack flag for an Amazon order (and optionally in its batch results JSON)

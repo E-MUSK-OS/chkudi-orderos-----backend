@@ -23,7 +23,7 @@ export const savePrintedOrdersController = async (req, res, next) => {
       });
     }
 
-    const result = await savePrintedOrdersService(userId, orders, batchId);
+    const result = await savePrintedOrdersService(userId, orders, batchId, req.actualUserId || userId);
 
     res.status(201).json({
       success: true,
@@ -79,6 +79,7 @@ export const updatePackingScanStatusByAwbController = async (req, res, next) => 
 
     const updated = await updatePackingScanStatusService({
       userId,
+      staffId: req.actualUserId || userId,
       awb,
       status,
     });
@@ -120,6 +121,7 @@ export const updatePackingScanStatusByIdController = async (req, res, next) => {
 
     const updated = await updatePackingScanStatusService({
       userId,
+      staffId: req.actualUserId || userId,
       id,
       status,
     });

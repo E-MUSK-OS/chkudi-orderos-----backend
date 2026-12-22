@@ -48,6 +48,7 @@ export const saveBatchController = async (req, res, next) => {
     const baseUrl = process.env.BACKEND_URL || `${protocol}://${host}`;
 
     const batch = await saveBatchService({
+      staffId: req.actualUserId || userId,
       userId,
       summary,
       results,
