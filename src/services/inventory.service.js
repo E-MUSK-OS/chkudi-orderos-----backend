@@ -1,3 +1,4 @@
+import { matchCurrentStockRows } from "../utils/currentStockMatch.js";
 import ExcelJS from "exceljs";
 import * as XLSX from "xlsx";
 import {
@@ -1131,29 +1132,9 @@ export const importInventoryService = async (userId, file) => {
   );
 };
 
-const REQUIRED_CURRENT_STOCK_COLUMNS = [
-  "MarketplaceName",
-  "GrandParentProductSKU",
-  "ProductSKU",
-  "MarketplaceASIN",
-  "MarketplaceReservedCurrentStock",
-  "BoxPOScanPendingUnits",
-];
+const REQUIRED_CURRENT_STOCK_COLUMNS = ["MarketplaceASIN", "MarketplaceReservedCurrentStock"];
+const REQUIRED_DOWNLOADED_STOCK_COLUMNS = ["ASIN", "Current Stock"];
 
-const REQUIRED_DOWNLOADED_STOCK_COLUMNS = [
-  "Product Master SKU",
-  "Variant SKU",
-  "ASIN",
-  "Current Stock",
-  "Stock",
-  "Warehouse Name",
-];
-
-/**
- * Parses an uploaded Excel (.xlsx/.xls) file, validates the required 6-column format,
- * matches MarketplaceASIN against user's variant asin / myntraSku / fsnCode,
- * and updates ProductInventory.totalStock with MarketplaceReservedCurrentStock.
- */
 export const uploadCurrentStockFromExcelService = async (
   userId,
   warehouseId,
@@ -1203,120 +1184,18 @@ export const uploadCurrentStockFromExcelService = async (
     );
   }
 
-  const rows = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+  const rows = XLSX.utils.sheet_to_json(sheet, { header: headerRow, range: 1, defval: "" });
   if (!rows.length) {
     throw new AppError("Uploaded Excel file contains no data rows.", 400);
   }
 
   const products = await prisma.product.findMany({
     where: { userId },
-    select: {
-      id: true,
-      asin: true,
-      myntraSku: true,
-      fsnCode: true,
-      variants: {
-        select: {
-          id: true,
-          variantSku: true,
-          asin: true,
-          myntraSku: true,
-          fsnCode: true,
-        },
-      },
-    },
+    select: { variants: { select: { id: true, asin: true } } },
   });
 
-  const variantIdsByCode = new Map();
-  const variantIdsBySku = new Map();
-  const addToMap = (map, rawCode, variantIds) => {
-    const code = String(rawCode ?? "").trim().toUpperCase();
-    if (!code) return;
-    const list = map.get(code) || [];
-    for (const vId of variantIds) {
-      if (!list.includes(vId)) list.push(vId);
-    }
-    map.set(code, list);
-  };
-  const addCode = (rawCode, variantIds) => addToMap(variantIdsByCode, rawCode, variantIds);
-
-  for (const p of products) {
-    const variants = p.variants || [];
-    if (variants.length === 0) continue;
-
-    const pVariantIds = variants.map((v) => v.id);
-    addCode(p.asin, pVariantIds);
-    addCode(p.myntraSku, pVariantIds);
-    addCode(p.fsnCode, pVariantIds);
-
-    for (const v of variants) {
-      addCode(v.asin, [v.id]);
-      addCode(v.myntraSku, [v.id]);
-      addCode(v.fsnCode, [v.id]);
-      addToMap(variantIdsBySku, v.variantSku, [v.id]);
-    }
-  }
-
-  const updatesByVariantId = new Map();
-  const unmatchedAsins = [];
-  let skippedMultiAsinCount = 0;
-
-  for (const row of rows) {
-    const rawAsinCell = String(
-      isMarketplaceFormat ? row.MarketplaceASIN ?? "" : row.ASIN ?? ""
-    ).trim();
-    const rawSkuCell = isDownloadedFormat ? String(row["Variant SKU"] ?? "").trim() : "";
-
-    let matchedIds = null;
-    if (rawAsinCell && rawAsinCell !== "--") {
-      // Skip rows where MarketplaceASIN has more than one ASIN
-      const asinTokens = rawAsinCell
-        .split(/[,;|/\r\n\t\s]+/)
-        .map((t) => t.trim())
-        .filter(Boolean);
-      if (asinTokens.length !== 1) {
-        skippedMultiAsinCount++;
-        continue;
-      }
-
-      const code = asinTokens[0].toUpperCase();
-      matchedIds = variantIdsByCode.get(code);
-      if ((!matchedIds || matchedIds.length === 0) && isDownloadedFormat && rawSkuCell && rawSkuCell !== "--") {
-        matchedIds = variantIdsBySku.get(rawSkuCell.toUpperCase());
-      }
-      if (!matchedIds || matchedIds.length === 0) {
-        if (!unmatchedAsins.includes(code)) unmatchedAsins.push(code);
-        continue;
-      }
-    } else if (isDownloadedFormat && rawSkuCell && rawSkuCell !== "--") {
-      matchedIds = variantIdsBySku.get(rawSkuCell.toUpperCase());
-      if (!matchedIds || matchedIds.length === 0) {
-        if (!unmatchedAsins.includes(rawSkuCell.toUpperCase())) {
-          unmatchedAsins.push(rawSkuCell.toUpperCase());
-        }
-        continue;
-      }
-    } else {
-      continue;
-    }
-
-    const rawStock = isMarketplaceFormat
-      ? row.MarketplaceReservedCurrentStock
-      : row["Current Stock"] !== "" &&
-          row["Current Stock"] !== undefined &&
-          row["Current Stock"] !== null
-        ? row["Current Stock"]
-        : row.Stock;
-    const parsedStock = Number(rawStock);
-    if (!Number.isFinite(parsedStock) || parsedStock < 0) {
-      continue;
-    }
-    const targetTotalStock = Math.floor(parsedStock);
-
-    for (const vId of matchedIds) {
-      updatesByVariantId.set(vId, targetTotalStock);
-    }
-  }
+  const { updatesByVariantId, unmatchedAsins, skippedMultiAsinCount, missingAsinCount } =
+    matchCurrentStockRows(products, rows, isMarketplaceFormat);
 
   let updatedCount = 0;
   if (updatesByVariantId.size > 0) {
@@ -1365,6 +1244,7 @@ export const uploadCurrentStockFromExcelService = async (
     matchedVariantsCount: updatesByVariantId.size,
     updatedCount,
     skippedMultiAsinCount,
+    missingAsinCount,
     unmatchedAsins,
   };
 };
