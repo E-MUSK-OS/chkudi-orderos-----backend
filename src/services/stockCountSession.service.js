@@ -4,6 +4,8 @@ import { Prisma } from "@prisma/client";
 import prisma from "../config/prisma.js";
 import { AppError } from "../utils/AppError.js";
 import { sendStockCountCompletionNotifications } from "./inventoryNotification.service.js";
+import { getWorkspaceStockVariationThreshold } from "./clientConfiguration.service.js";
+import { clearPendingVariationApproval } from "./stockVariationApproval.service.js";
 
 let tableEnsured = false;
 
@@ -132,6 +134,27 @@ export const recordCountSessionVariantService = async (
 
     const event = buildCountEvent(session, cleanVariantId, variant.variantSku, safeQty, variant.finishedAt);
     if (!event) return session;
+
+    // If the confirmed count is within the variation threshold, clear any stale pending approval.
+    const variationThreshold = await getWorkspaceStockVariationThreshold(ownerId);
+    const invRow = await tx.productInventory.findFirst({
+      where: {
+        userId: ownerId,
+        productVariantId: cleanVariantId,
+        ...(session.warehouseId ? { warehouseId: session.warehouseId } : {}),
+      },
+      select: { id: true, totalStock: true },
+    });
+    if (invRow) {
+      const sheetStock = Number(invRow.totalStock ?? 0);
+      if (variationThreshold === 0 || Math.abs(safeQty - sheetStock) < variationThreshold) {
+        await clearPendingVariationApproval({
+          ownerId,
+          inventoryId: invRow.id,
+          tx,
+        });
+      }
+    }
     const [updated] = await tx.$queryRaw`
       UPDATE "StockCountSession"
       SET "totalUnitsCounted" = "totalUnitsCounted" + ${event.unitsDelta}::int,

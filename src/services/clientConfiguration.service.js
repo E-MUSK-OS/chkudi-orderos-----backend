@@ -53,11 +53,83 @@ export const getClientConfigService = async (requestingUser) => {
   const dropdownManagementMode =
     config.configurationData?.dropdownManagementMode || "FORM_OTHER";
 
+  const configData =
+    config?.configurationData && typeof config.configurationData === "object"
+      ? config.configurationData
+      : {};
+
   return {
     ...config,
     dropdownManagementMode,
+    stockVariationThreshold: Number(configData.stockVariationThreshold ?? 0),
     isDefault: false,
   };
+};
+
+export const getWorkspaceStockVariationThreshold = async (workspaceSuperAdminId) => {
+  if (!workspaceSuperAdminId) return 0;
+  try {
+    const config = await findClientConfigByWorkspaceId(workspaceSuperAdminId);
+    const val = Number(config?.configurationData?.stockVariationThreshold ?? 0);
+    return Number.isFinite(val) && val > 0 ? Math.floor(val) : 0;
+  } catch (err) {
+    console.error("Error querying getWorkspaceStockVariationThreshold:", err);
+    return 0;
+  }
+};
+
+export const updateWorkspaceStockVariationThreshold = async (
+  requestingUser,
+  threshold
+) => {
+  if (!requestingUser) {
+    throw new Error("Authentication required");
+  }
+
+  if (!["SUPERADMIN", "ADMIN"].includes(requestingUser.role)) {
+    throw new Error(
+      "Access denied. Only SuperAdmin and Admin can update stock variation threshold."
+    );
+  }
+
+  const parsed = Number(threshold);
+  if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+    throw new Error("Stock variation threshold must be a non-negative whole number.");
+  }
+
+  const workspaceSuperAdminId =
+    requestingUser.workspaceId ||
+    requestingUser.superAdminId ||
+    requestingUser.actualId ||
+    requestingUser.id;
+
+  const actorId = requestingUser.actualId || requestingUser.id;
+  const existing = await findClientConfigByWorkspaceId(workspaceSuperAdminId);
+  const existingConfigData =
+    existing?.configurationData && typeof existing.configurationData === "object"
+      ? existing.configurationData
+      : {};
+
+  const payload = {
+    clientName: existing?.clientName || "Enterprise Plus",
+    subscriptionPlan: existing?.subscriptionPlan || "Enterprise Plus",
+    hasSeparateInventoryDept: Boolean(existing?.hasSeparateInventoryDept),
+    enabledSections: Array.isArray(existing?.enabledSections)
+      ? existing.enabledSections
+      : DEFAULT_ENABLED_SECTIONS,
+    enabledRoutes: Array.isArray(existing?.enabledRoutes)
+      ? existing.enabledRoutes
+      : [],
+    configurationData: {
+      ...existingConfigData,
+      dropdownManagementMode:
+        existingConfigData.dropdownManagementMode || "SETTING_MASTERS",
+      stockVariationThreshold: parsed,
+    },
+  };
+
+  await upsertClientConfigByWorkspaceId(workspaceSuperAdminId, payload, actorId);
+  return parsed;
 };
 
 export const getWorkspaceDropdownManagementMode = async (userId) => {
@@ -103,6 +175,12 @@ export const updateClientConfigService = async (requestingUser, updateData) => {
     rawConfigData.dropdownManagementMode ||
     "SETTING_MASTERS";
 
+  const existingConfig = await findClientConfigByWorkspaceId(workspaceSuperAdminId);
+  const existingConfigData =
+    existingConfig?.configurationData && typeof existingConfig.configurationData === "object"
+      ? existingConfig.configurationData
+      : {};
+
   const payload = {
     clientName: updateData.clientName || "Enterprise Plus",
     subscriptionPlan: updateData.subscriptionPlan || "Enterprise Plus",
@@ -114,6 +192,7 @@ export const updateClientConfigService = async (requestingUser, updateData) => {
       ? updateData.enabledRoutes
       : [],
     configurationData: {
+      ...existingConfigData,
       ...rawConfigData,
       dropdownManagementMode: effectiveDropdownMode,
     },

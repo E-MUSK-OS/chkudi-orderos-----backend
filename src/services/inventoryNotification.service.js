@@ -1,5 +1,7 @@
 import prisma from "../config/prisma.js";
 import { createNotificationService } from "./notification.service.js";
+import { getWorkspaceStockVariationThreshold } from "./clientConfiguration.service.js";
+import { getPendingVariationApprovalsService } from "./stockVariationApproval.service.js";
 
 /**
  * Resolves the workspace SuperAdmin ID and all active ADMIN user IDs under that SuperAdmin.
@@ -161,7 +163,9 @@ export const sendStockCountCompletionNotifications = async (ownerId, session) =>
       ...(session.warehouseId ? { warehouseId: session.warehouseId } : {}),
     },
     select: {
+      productVariantId: true,
       availableStock: true,
+      totalStock: true,
       reorderLevel: true,
       productVariant: {
         select: {
@@ -171,12 +175,19 @@ export const sendStockCountCompletionNotifications = async (ownerId, session) =>
     },
   });
 
+  const variationThreshold = await getWorkspaceStockVariationThreshold(ownerId);
+  const countedVariantSet = new Set(
+    Array.isArray(session.countedVariantIds) ? session.countedVariantIds : [],
+  );
+
   const outOfStockSkus = [];
   const criticalSkus = [];
   const lowStockSkus = [];
+  const variationItems = [];
 
   for (const inv of inventories) {
     const qty = Number(inv.availableStock ?? 0);
+    const sheetStock = Number(inv.totalStock ?? 0);
     const reorder = Number(inv.reorderLevel ?? 0);
     const sku = inv.productVariant?.variantSku || "SKU";
 
@@ -186,6 +197,16 @@ export const sendStockCountCompletionNotifications = async (ownerId, session) =>
       criticalSkus.push(`${sku} (${qty})`);
     } else if (reorder > 10 && qty <= reorder) {
       lowStockSkus.push(`${sku} (${qty})`);
+    }
+
+    if (variationThreshold > 0 && countedVariantSet.has(inv.productVariantId)) {
+      const diff = qty - sheetStock;
+      if (Math.abs(diff) >= variationThreshold) {
+        const diffLabel = diff > 0 ? `+${diff}` : `${diff}`;
+        variationItems.push(
+          `${sku} (Sheet: ${sheetStock}, Counted: ${qty}, Diff: ${diffLabel})`,
+        );
+      }
     }
   }
 
@@ -197,7 +218,7 @@ export const sendStockCountCompletionNotifications = async (ownerId, session) =>
       : `Out of Stock: ${outOfStockSkus.length}, Critical Stock (1-10): ${criticalSkus.length}, Low Stock: ${lowStockSkus.length}. Items: ${previewItems.join(", ")}${totalAlerts > 6 ? ` +${totalAlerts - 6} more` : ""}.`;
 
   const alertPriority =
-    outOfStockSkus.length > 0 ? "CRITICAL" : criticalSkus.length > 0 ? "HIGH" : "NORMAL";
+    outOfStockSkus.length > 0 ? "CRITICAL" : criticalSkus.length > 0 ? "HIGH" : "MEDIUM";
 
   await notifyUsers(recipientIds, {
     title: "Stock Alert Summary (After Count)",
@@ -217,8 +238,38 @@ export const sendStockCountCompletionNotifications = async (ownerId, session) =>
     title: "Stock Counting Completed",
     message: `${staffName}${whLabel} started stock counting at ${startStr} and completed at ${endStr}. Duration: ${durationStr}, Products counted: ${session.productsCounted}.`,
     type: "INVENTORY",
-    priority: "NORMAL",
+    priority: "MEDIUM",
     entityId: session.id,
     entityType: "STOCK_COUNT_SESSION",
   });
+
+  if (variationThreshold > 0) {
+    try {
+      const pendingApprovals = await getPendingVariationApprovalsService(ownerId);
+      for (const app of pendingApprovals) {
+        if (countedVariantSet.has(app.productVariantId)) {
+          const diffLabel = app.difference > 0 ? `+${app.difference}` : `${app.difference}`;
+          const sku = app.sku || "SKU";
+          const entry = `${sku} (Sheet: ${app.sheetStock}, Requested: ${app.requestedStock}, Diff: ${diffLabel} — Pending Approval)`;
+          if (!variationItems.some((item) => item.startsWith(`${sku} (`))) {
+            variationItems.push(entry);
+          }
+        }
+      }
+    } catch (err) {
+      console.error("Failed to include pending variation approvals in notification:", err);
+    }
+  }
+
+  if (variationItems.length > 0) {
+    const previewVariation = variationItems.slice(0, 6);
+    await notifyUsers(recipientIds, {
+      title: `Stock Variation Alert (±${variationThreshold})`,
+      message: `${staffName}${whLabel} completed stock count with ${variationItems.length} item(s) having variation >= ${variationThreshold} vs Sheet Current Stock: ${previewVariation.join("; ")}${variationItems.length > 6 ? ` +${variationItems.length - 6} more` : ""}.`,
+      type: "INVENTORY",
+      priority: "HIGH",
+      entityId: session.id,
+      entityType: "STOCK_COUNT_VARIATION",
+    });
+  }
 };

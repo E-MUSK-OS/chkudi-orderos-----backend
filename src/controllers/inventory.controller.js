@@ -23,6 +23,15 @@ import {
   updateInventorySchema,
   adjustInventorySchema,
 } from "../validations/inventory.validation.js";
+import {
+  getWorkspaceStockVariationThreshold,
+  updateWorkspaceStockVariationThreshold,
+} from "../services/clientConfiguration.service.js";
+import {
+  getPendingVariationApprovalsService,
+  approveVariationApprovalService,
+  rejectVariationApprovalService,
+} from "../services/stockVariationApproval.service.js";
 
 // ==================================================================================
 // ============================== GET INVENTORIES ===================================
@@ -141,16 +150,28 @@ export const adjustInventory = async (req, res, next) => {
   try {
     const data = adjustInventorySchema.parse(req.body);
 
-    const inventory = await adjustInventoryService(
+    const result = await adjustInventoryService(
       req.params.id,
       req.user.id,
       data,
+      { actorUserId: req.actualUserId || req.user.id },
     );
+
+    if (result?.pendingApproval) {
+      return res.status(200).json({
+        success: true,
+        pendingApproval: true,
+        message:
+          "Stock variation exceeds threshold. Sent for Admin/SuperAdmin approval.",
+        data: result.approval,
+      });
+    }
 
     return res.status(200).json({
       success: true,
+      pendingApproval: false,
       message: "Inventory adjusted successfully.",
-      data: inventory,
+      data: result,
     });
   } catch (error) {
     next(error);
@@ -326,6 +347,127 @@ export const deleteCountSession = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Stock count report deleted.",
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getStockVariationThreshold = async (req, res, next) => {
+  try {
+    const workspaceSuperAdminId =
+      req.user.workspaceId ||
+      req.user.superAdminId ||
+      req.user.id;
+    const stockVariationThreshold = await getWorkspaceStockVariationThreshold(
+      workspaceSuperAdminId,
+    );
+    return res.status(200).json({
+      success: true,
+      data: { stockVariationThreshold },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updateStockVariationThreshold = async (req, res, next) => {
+  try {
+    const actorRole = req.actualUser?.role || req.user?.role;
+    if (!["SUPERADMIN", "ADMIN"].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only Admin or SuperAdmin can update stock variation threshold.",
+      });
+    }
+
+    const rawThreshold = req.body?.stockVariationThreshold;
+    const parsed = Number(rawThreshold);
+    if (!Number.isFinite(parsed) || parsed < 0 || !Number.isInteger(parsed)) {
+      return res.status(400).json({
+        success: false,
+        message: "Stock variation threshold must be a non-negative whole number.",
+      });
+    }
+
+    const actingUser = {
+      ...req.user,
+      role: actorRole,
+      actualId: req.actualUserId || req.user.id,
+    };
+    const stockVariationThreshold = await updateWorkspaceStockVariationThreshold(
+      actingUser,
+      parsed,
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: `Stock variation threshold updated to ${stockVariationThreshold}.`,
+      data: { stockVariationThreshold },
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const getVariationApprovals = async (req, res, next) => {
+  try {
+    const actorRole = req.actualUser?.role || req.user?.role;
+    if (!["SUPERADMIN", "ADMIN"].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only Admin or SuperAdmin can view variation approvals.",
+      });
+    }
+    const data = await getPendingVariationApprovalsService(req.user.id);
+    return res.status(200).json({ success: true, data });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const approveVariationApproval = async (req, res, next) => {
+  try {
+    const actorRole = req.actualUser?.role || req.user?.role;
+    if (!["SUPERADMIN", "ADMIN"].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only Admin or SuperAdmin can approve variation requests.",
+      });
+    }
+    const result = await approveVariationApprovalService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+      req.params.approvalId,
+    );
+    return res.status(200).json({
+      success: true,
+      message: "Variation approved and inventory updated.",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const rejectVariationApproval = async (req, res, next) => {
+  try {
+    const actorRole = req.actualUser?.role || req.user?.role;
+    if (!["SUPERADMIN", "ADMIN"].includes(actorRole)) {
+      return res.status(403).json({
+        success: false,
+        message: "Only Admin or SuperAdmin can reject variation requests.",
+      });
+    }
+    const result = await rejectVariationApprovalService(
+      req.user.id,
+      req.actualUserId || req.user.id,
+      req.params.approvalId,
+    );
+    return res.status(200).json({
+      success: true,
+      message: "Variation request rejected.",
+      data: result,
     });
   } catch (error) {
     next(error);

@@ -14,47 +14,15 @@ import { AppError } from "../utils/AppError.js";
 import prisma from "../config/prisma.js";
 import { checkInventoryNotifications } from "./inventoryNotification.service.js";
 import { hasActiveCountSessionForOwner } from "./stockCountSession.service.js";
-import { updateMyntraInventoryService } from "./myntraOrder.service.js";
-
-const isMyntraMarketplaceEnabled = (marketplace) => {
-  const raw = String(marketplace || "").trim().toUpperCase();
-  if (!raw) return false;
-  const tokens = raw.split(",").map((t) => t.trim()).filter(Boolean);
-  return tokens.some(
-    (t) =>
-      t === "MYNTRA" ||
-      t === "ALL" ||
-      t === "ALL MARKETPLACE" ||
-      t === "ALL MARKETPLACES"
-  );
-};
-
-const pushMyntraInventoryBestEffort = async (
-  userId,
-  entries,
-  { isAsync = false } = {}
-) => {
-  if (!userId || !Array.isArray(entries) || entries.length === 0) return;
-  const cleanEntries = entries
-    .map((e) => ({
-      sku: String(e?.sku ?? e?.skuCode ?? "").trim(),
-      store_code: String(e?.store_code ?? e?.warehouseId ?? "WH1").trim() || "WH1",
-      quantity: Math.max(0, Number(e?.quantity ?? e?.count ?? 0)),
-      processingSla: Number(e?.processingSla ?? (isAsync ? 5 : 3)),
-    }))
-    .filter((e) => Boolean(e.sku));
-
-  if (cleanEntries.length === 0) return;
-
-  try {
-    await updateMyntraInventoryService(userId, {
-      entries: cleanEntries,
-      isAsync,
-    });
-  } catch (err) {
-    console.warn("[Myntra Inventory Auto-Sync]", err?.message || err);
-  }
-};
+import { getWorkspaceStockVariationThreshold } from "./clientConfiguration.service.js";
+import {
+  createOrUpdatePendingVariationApproval,
+  clearPendingVariationApproval,
+} from "./stockVariationApproval.service.js";
+import {
+  isMyntraMarketplaceEnabled,
+  pushMyntraInventoryBestEffort,
+} from "../utils/myntraInventorySync.js";
 
 export const syncProductInventoryService = async (
   productId,
@@ -513,8 +481,9 @@ export const updateInventoryService = async (id, userId, data) => {
   return updatedInventory;
 };
 
-export const adjustInventoryService = async (id, userId, data) => {
+export const adjustInventoryService = async (id, userId, data, options = {}) => {
   const { quantity, adjustmentType, reason } = data;
+  const actorUserId = options.actorUserId || userId;
 
   // ======================================================
   // Validate Input
@@ -586,6 +555,32 @@ export const adjustInventoryService = async (id, userId, data) => {
       availableStock -= quantity;
     }
 
+    const variationThreshold = await getWorkspaceStockVariationThreshold(userId);
+    const sheetStock = Number(inventory.totalStock ?? 0);
+    const variationDiff = availableStock - sheetStock;
+
+    if (variationThreshold > 0 && Math.abs(variationDiff) >= variationThreshold) {
+      const approval = await createOrUpdatePendingVariationApproval({
+        ownerId: userId,
+        inventoryId: inventory.id,
+        productVariantId: inventory.productVariantId,
+        warehouseId: inventory.warehouseId,
+        requestedByUserId: actorUserId,
+        sheetStock,
+        previousStock: inventory.availableStock,
+        requestedStock: availableStock,
+        difference: variationDiff,
+        variationThreshold,
+        reason,
+      });
+
+      return {
+        pendingApproval: true,
+        approval,
+        inventory,
+      };
+    }
+
     // ======================================================
     // Update Inventory
     // ======================================================
@@ -597,6 +592,12 @@ export const adjustInventoryService = async (id, userId, data) => {
       },
       tx,
     );
+
+    await clearPendingVariationApproval({
+      ownerId: userId,
+      inventoryId: inventory.id,
+      tx,
+    });
 
     const inventoryWithRelations = await tx.productInventory.findUnique({
       where: {

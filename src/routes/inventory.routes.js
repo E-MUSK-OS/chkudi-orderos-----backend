@@ -20,6 +20,11 @@ import {
   completeCountSession,
   getCountSessionsReport,
   deleteCountSession,
+  getStockVariationThreshold,
+  updateStockVariationThreshold,
+  getVariationApprovals,
+  approveVariationApproval,
+  rejectVariationApproval,
 } from "../controllers/inventory.controller.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
 
@@ -53,6 +58,15 @@ router.post("/count-sessions/:sessionId/record", verifyJWT, countingAccess("upda
 router.post("/count-sessions/:sessionId/complete", verifyJWT, countingAccess("update"), completeCountSession);
 router.get("/count-sessions/report", verifyJWT, requirePermission("products/inventory", "read"), getCountSessionsReport);
 router.delete("/count-sessions/:sessionId", verifyJWT, requirePermission("products/inventory", "delete"), deleteCountSession);
+
+// Global Stock Variation Threshold (Admin / SuperAdmin)
+router.get("/variation-threshold", verifyJWT, countingAccess("read"), getStockVariationThreshold);
+router.patch("/variation-threshold", verifyJWT, countingAccess("update"), updateStockVariationThreshold);
+
+// Stock Variation Approvals (Admin / SuperAdmin)
+router.get("/variation-approvals", verifyJWT, countingAccess("read"), getVariationApprovals);
+router.post("/variation-approvals/:approvalId/approve", verifyJWT, countingAccess("update"), approveVariationApproval);
+router.post("/variation-approvals/:approvalId/reject", verifyJWT, countingAccess("update"), rejectVariationApproval);
 
 // Get Inventory By Id
 router.get("/:id", verifyJWT, requirePermission("products/inventory", "read"), getInventoryById);
