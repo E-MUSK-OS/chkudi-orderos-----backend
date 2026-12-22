@@ -1139,6 +1139,7 @@ export const updateMyntraOrdersStatusService = async (
 
   if (cleanStatus === "TRANSIT") {
     const connCtx = await getValidMyntraConnection(userId);
+    const shippedTrackingNumbers = new Set();
 
     for (const sellerOrderId of cleanIds) {
       const fresh = await callMyntraPartnerApi(
@@ -1157,12 +1158,17 @@ export const updateMyntraOrdersStatusService = async (
         throw err;
       }
 
+      if (shippedTrackingNumbers.has(trackingNumber)) {
+        continue;
+      }
+
       try {
         await callMyntraPartnerApi(
           connCtx,
           "PUT",
           `/partner/v4/trackingNumber/${encodeURIComponent(trackingNumber)}/readyToShip`
         );
+        shippedTrackingNumbers.add(trackingNumber);
       } catch (e) {
         e.message = `[Myntra ReadyToShip] ${e.message}`;
         throw e;
@@ -1302,7 +1308,7 @@ export const processMyntraPickingService = async (
     }
   }
 
-  // Strict Myntra API sync for Move to Dispatch: Ready to Dispatch (RTD) + Refresh Packet/Tracking
+  // Strict Myntra API sync for Move to Dispatch: Ready to Dispatch (RTD) + Refresh Packet/Tracking per order
   const myntraSyncedMap = new Map();
   for (const order of preOrders) {
     let packetId = order.packetId || null;
@@ -1478,15 +1484,13 @@ export const processMyntraPickingService = async (
     return results;
   });
 
-  const processedOrders = await Promise.all(
-    assignedPairs.map(async ({ order, assignedTag }) => {
-      const packetId = order.packetId || null;
-      const trackingNumber = order.trackingNumber || null;
-      let invoiceDoc = null;
-      let labelDoc = null;
-
-      if (packetId) {
-        const [invRes, lblRes] = await Promise.all([
+  const packetDocsCache = new Map();
+  const getPacketDocs = async (packetId) => {
+    if (!packetId) return { invoiceDoc: null, labelDoc: null };
+    if (!packetDocsCache.has(packetId)) {
+      packetDocsCache.set(
+        packetId,
+        Promise.all([
           callMyntraPartnerApiRaw(
             connCtx,
             "GET",
@@ -1497,10 +1501,17 @@ export const processMyntraPickingService = async (
             "GET",
             `/partner/v4/packet/${encodeURIComponent(packetId)}/shippingLabel`
           ).catch(() => null),
-        ]);
-        invoiceDoc = invRes;
-        labelDoc = lblRes;
-      }
+        ]).then(([invoiceDoc, labelDoc]) => ({ invoiceDoc, labelDoc }))
+      );
+    }
+    return packetDocsCache.get(packetId);
+  };
+
+  const processedOrders = await Promise.all(
+    assignedPairs.map(async ({ order, assignedTag }) => {
+      const packetId = order.packetId || null;
+      const trackingNumber = order.trackingNumber || null;
+      const { invoiceDoc, labelDoc } = await getPacketDocs(packetId);
 
       return {
         sellerOrderId: order.sellerOrderId,
