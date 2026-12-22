@@ -1,9 +1,18 @@
+import { buildCountEvent } from "../utils/stockCountTiming.js";
 import crypto from "crypto";
+import { Prisma } from "@prisma/client";
 import prisma from "../config/prisma.js";
 import { AppError } from "../utils/AppError.js";
 import { sendStockCountCompletionNotifications } from "./inventoryNotification.service.js";
 
 let tableEnsured = false;
+
+// Keep the prepared statement result stable when the table gains columns.
+const sessionColumns = Prisma.sql`
+  "id", "ownerId", "staffUserId", "warehouseId", "warehouseName",
+  "status", "startedAt", "completedAt", "durationSeconds", "productsCounted",
+  "totalUnitsCounted", "countedVariantIds", "createdAt", "updatedAt", "variantTimings"
+`;
 
 async function ensureStockCountTable() {
   if (tableEnsured) return;
@@ -34,22 +43,21 @@ async function ensureStockCountTable() {
     CREATE INDEX IF NOT EXISTS "StockCountSession_ownerId_startedAt_idx"
     ON "StockCountSession" ("ownerId", "startedAt")
   `);
+  await prisma.$executeRawUnsafe(`
+    ALTER TABLE "StockCountSession" ADD COLUMN IF NOT EXISTS "variantTimings" JSONB NOT NULL DEFAULT '[]'::jsonb
+  `);
   tableEnsured = true;
 }
 
 export const getActiveCountSessionService = async (ownerId, staffUserId) => {
   await ensureStockCountTable();
-  const rows = await prisma.$queryRawUnsafe(
-    `SELECT s.*
-     FROM "StockCountSession" s
-     WHERE s."ownerId" = $1
-       AND s."staffUserId" = $2
-       AND s."status" = 'IN_PROGRESS'
-     ORDER BY s."startedAt" DESC
-     LIMIT 1`,
-    ownerId,
-    staffUserId,
-  );
+  const rows = await prisma.$queryRaw`
+    SELECT ${sessionColumns} FROM "StockCountSession"
+    WHERE "ownerId" = ${ownerId} AND "staffUserId" = ${staffUserId}
+      AND "status" = 'IN_PROGRESS'
+    ORDER BY "startedAt" DESC
+    LIMIT 1
+  `;
   return rows[0] || null;
 };
 
@@ -81,23 +89,15 @@ export const startCountSessionService = async (
   const cleanWarehouseId = warehouseId ? String(warehouseId).trim() : null;
   const cleanWarehouseName = warehouseName ? String(warehouseName).trim() : null;
 
-  await prisma.$executeRawUnsafe(
-    `INSERT INTO "StockCountSession" (
+  const [created] = await prisma.$queryRaw`
+    INSERT INTO "StockCountSession" (
       "id", "ownerId", "staffUserId", "warehouseId", "warehouseName",
       "status", "startedAt", "createdAt", "updatedAt"
-    ) VALUES ($1, $2, $3, $4, $5, 'IN_PROGRESS', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
-    id,
-    ownerId,
-    staffUserId,
-    cleanWarehouseId,
-    cleanWarehouseName,
-  );
-
-  const created = await prisma.$queryRawUnsafe(
-    `SELECT * FROM "StockCountSession" WHERE "id" = $1`,
-    id,
-  );
-  return created[0];
+    ) VALUES (${id}, ${ownerId}, ${staffUserId}, ${cleanWarehouseId}, ${cleanWarehouseName},
+              'IN_PROGRESS', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    RETURNING ${sessionColumns}
+  `;
+  return created;
 };
 
 export const recordCountSessionVariantService = async (
@@ -113,43 +113,37 @@ export const recordCountSessionVariantService = async (
   }
   const safeQty = Math.max(0, Math.floor(Number(quantity) || 0));
 
-  const updated = await prisma.$queryRawUnsafe(
-    `UPDATE "StockCountSession"
-     SET "totalUnitsCounted" = CASE
-           WHEN $1 = ANY("countedVariantIds") THEN "totalUnitsCounted"
-           ELSE "totalUnitsCounted" + $2
-         END,
-         "countedVariantIds" = CASE
-           WHEN $1 = ANY("countedVariantIds") THEN "countedVariantIds"
-           ELSE array_append("countedVariantIds", $1)
-         END,
-         "productsCounted" = CASE
-           WHEN $1 = ANY("countedVariantIds") THEN COALESCE(array_length("countedVariantIds", 1), 0)
-           ELSE COALESCE(array_length("countedVariantIds", 1), 0) + 1
-         END,
-         "updatedAt" = CURRENT_TIMESTAMP
-     WHERE "id" = $3
-       AND "ownerId" = $4
-       AND "staffUserId" = $5
-       AND "status" = 'IN_PROGRESS'
-     RETURNING *`,
-    cleanVariantId,
-    safeQty,
-    sessionId,
-    ownerId,
-    staffUserId,
-  );
+  // Serialize Done events and use one database timestamp for both interval boundaries.
+  return prisma.$transaction(async (tx) => {
+    const [session] = await tx.$queryRaw`
+      SELECT ${sessionColumns} FROM "StockCountSession"
+      WHERE "id" = ${sessionId} AND "ownerId" = ${ownerId}
+        AND "staffUserId" = ${staffUserId} AND "status" = 'IN_PROGRESS'
+      FOR UPDATE
+    `;
+    if (!session) throw new AppError("Active stock count session not found.", 404);
 
-  if (!updated || updated.length === 0) {
-    throw new AppError("Active stock count session not found.", 404);
-  }
-  const completedSession = updated[0];
-  try {
-    await sendStockCountCompletionNotifications(ownerId, completedSession);
-  } catch (err) {
-    console.error("Failed to send stock count completion notifications:", err);
-  }
-  return completedSession;
+    const [variant] = await tx.$queryRaw`
+      SELECT v."variantSku", LOCALTIMESTAMP(3) AS "finishedAt"
+      FROM "ProductVariant" v JOIN "Product" p ON p."id" = v."productId"
+      WHERE v."id" = ${cleanVariantId} AND p."userId" = ${ownerId}
+    `;
+    if (!variant) throw new AppError("Product variant not found.", 404);
+
+    const event = buildCountEvent(session, cleanVariantId, variant.variantSku, safeQty, variant.finishedAt);
+    if (!event) return session;
+    const [updated] = await tx.$queryRaw`
+      UPDATE "StockCountSession"
+      SET "totalUnitsCounted" = "totalUnitsCounted" + ${event.unitsDelta}::int,
+          "countedVariantIds" = ${event.ids}::text[],
+          "productsCounted" = ${event.ids.length}::int,
+          "variantTimings" = "variantTimings" || ${JSON.stringify([event.timing])}::jsonb,
+          "updatedAt" = ${event.timing.endedAt}::timestamp
+      WHERE "id" = ${sessionId}
+      RETURNING ${sessionColumns}
+    `;
+    return updated;
+  });
 };
 
 export const completeCountSessionService = async (
@@ -158,21 +152,18 @@ export const completeCountSessionService = async (
   sessionId,
 ) => {
   await ensureStockCountTable();
-  const updated = await prisma.$queryRawUnsafe(
-    `UPDATE "StockCountSession"
+  const updated = await prisma.$queryRaw`
+    UPDATE "StockCountSession"
      SET "status" = 'COMPLETED',
          "completedAt" = CURRENT_TIMESTAMP,
          "durationSeconds" = GREATEST(0, EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - "startedAt"))::int),
          "updatedAt" = CURRENT_TIMESTAMP
-     WHERE "id" = $1
-       AND "ownerId" = $2
-       AND "staffUserId" = $3
+     WHERE "id" = ${sessionId}
+       AND "ownerId" = ${ownerId}
+       AND "staffUserId" = ${staffUserId}
        AND "status" = 'IN_PROGRESS'
-     RETURNING *`,
-    sessionId,
-    ownerId,
-    staffUserId,
-  );
+     RETURNING ${sessionColumns}
+  `;
 
   if (!updated || updated.length === 0) {
     throw new AppError("Active stock count session not found.", 404);
@@ -241,6 +232,7 @@ export const getCountSessionsReportService = async (
        s."completedAt",
        s."durationSeconds",
        s."productsCounted",
+       s."variantTimings",
        s."totalUnitsCounted"
      FROM "StockCountSession" s
      LEFT JOIN "User" u ON u."id" = s."staffUserId"

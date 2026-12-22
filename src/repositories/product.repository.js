@@ -335,7 +335,35 @@ export const findProductByMasterSku = async (masterSku, userId) => {
 // Update Product
 // ======================================================
 
-export const updateProduct = async (id, data) => {
+const normalize = (value) => (value || "").trim().toLowerCase();
+
+function removedOptionIds(previous, changes) {
+  const { variants } = previous;
+  const colors = previous.colors.map(normalize).filter(Boolean);
+  const sizes = (previous.sizeList || "").split(",").map(normalize).filter(Boolean);
+  const nextColors = new Set(changes.colors?.map(normalize));
+  const nextSizes = new Set((changes.sizeList || "").split(",").map(normalize));
+  const prefix = normalize(previous.masterSku) + "-";
+  const longestFirst = (a, b) => b.length - a.length;
+  colors.sort(longestFirst);
+  sizes.sort(longestFirst);
+  const matches = (text, option) => text === option || text.startsWith(option + "-");
+
+  return variants.filter((variant) => {
+    const attr = (...names) => normalize(variant.attributes.find(
+      (a) => names.includes(normalize(a.productAttribute.attributeName))
+    )?.attributeValue);
+    const sku = normalize(variant.variantSku);
+    const suffix = sku.startsWith(prefix) ? sku.slice(prefix.length) : "";
+    const color = attr("color", "colour") || colors.find((c) => matches(suffix, c));
+    const rest = color && matches(suffix, color) ? suffix.slice(color.length + 1) : suffix;
+    const size = attr("size") || sizes.find((s) => matches(rest, s));
+    return (changes.colors !== undefined && color && (!colors.length || colors.includes(color)) && !nextColors.has(color))
+      || (changes.sizeList !== undefined && size && (!sizes.length || sizes.includes(size)) && !nextSizes.has(size));
+  }).map((variant) => variant.id);
+}
+
+export const updateProduct = async (id, data, client = prisma) => {
   const { attributes = [], warehouseStocks, ...productData } = data;
   void warehouseStocks;
   const updateData = { ...productData };
@@ -353,12 +381,27 @@ export const updateProduct = async (id, data) => {
       : String(productData.gender || "");
   }
 
-  return await prisma.$transaction(
+  return await client.$transaction(
     async (tx) => {
     // ======================================================
     // Update Product
     // ======================================================
 
+    // Read original options before updating the product or removing attribute links.
+    const previous = await tx.product.findUniqueOrThrow({
+      where: { id },
+      select: {
+        masterSku: true, colors: true, sizeList: true,
+        variants: {
+          select: {
+            id: true, variantSku: true,
+            attributes: { select: {
+              attributeValue: true, productAttribute: { select: { attributeName: true } },
+            } },
+          },
+        },
+      },
+    });
     const updatedProduct = await tx.product.update({
       where: {
         id,
@@ -366,6 +409,19 @@ export const updateProduct = async (id, data) => {
       data: updateData,
     });
     const currentUserId = updatedProduct.userId;
+
+    // Delete before matching so a replacement cannot inherit the removed SKU's stock.
+    const removedIds = removedOptionIds(previous, productData);
+    if (removedIds.length) {
+      await tx.orderItem.updateMany({
+        where: { productVariantId: { in: removedIds } },
+        data: { productVariantId: null },
+      });
+      await tx.productVariant.deleteMany({
+        where: { productId: id, id: { in: removedIds } },
+      });
+    }
+    if (data.attributes === undefined) return updatedProduct;
 
     // ======================================================
     // Existing Attributes
@@ -515,9 +571,9 @@ export const updateProduct = async (id, data) => {
       };
     });
 
-    const activeProduct = await tx.product.findUnique({ where: { id } });
+    const activeProduct = updatedProduct;
     const activeMasterSku = productData.masterSku || activeProduct?.masterSku || "";
-    const oldMasterSku = activeProduct?.masterSku ? activeProduct.masterSku.trim() : "";
+    const oldMasterSku = previous.masterSku?.trim() || "";
     const newMasterSku = activeMasterSku.trim();
     const isMasterSkuChanged = Boolean(oldMasterSku && newMasterSku && oldMasterSku !== newMasterSku);
 
@@ -875,91 +931,11 @@ export const updateProduct = async (id, data) => {
         });
       }
 
-      // Pass 4: Clean up variants of removed sizes/colors, while preserving custom added variants
-      const validSizes = (
-        parsedAttrValues.find((a) =>
-          ["size"].includes((a.attributeName || "").toLowerCase().trim())
-        )?.parts || []
-      ).map((s) => s.toLowerCase().trim());
-
-      const validColors = (
-        parsedAttrValues.find((a) =>
-          ["colour", "color"].includes((a.attributeName || "").toLowerCase().trim())
-        )?.parts || []
-      ).map((c) => c.toLowerCase().trim());
-
-      const oldProductColors = Array.isArray(activeProduct?.colors)
-        ? activeProduct.colors.map((c) => c.toLowerCase().trim())
-        : [];
-
-      const oldProductSizes = (activeProduct?.sizeList || "")
-        .split(",")
-        .map((s) => s.toLowerCase().trim())
-        .filter(Boolean);
-
+      // Pass 4: Handle deleted attributes and master SKU changes.
       const removedVariantIds = [];
-
       for (const variant of allVariants) {
         if (!matchedVariantIds.has(variant.id)) {
-          const vAttrs = variant.attributes || [];
-          let vSize = "";
-          let vColor = "";
-
-          for (const a of vAttrs) {
-            const paName = (
-              a.productAttribute?.attributeName ||
-              allProductAttributes.find((pa) => pa.id === a.productAttributeId)?.attributeName ||
-              ""
-            ).toLowerCase().trim();
-            const val = (a.attributeValue || "").toLowerCase().trim();
-            if (["size"].includes(paName) && val) {
-              vSize = val;
-            } else if (["colour", "color"].includes(paName) && val) {
-              vColor = val;
-            }
-          }
-
-          if (!vSize || !vColor) {
-            const rawSku = (variant.variantSku || "").trim();
-            const masterPrefix = activeMasterSku.trim();
-            if (rawSku && masterPrefix && rawSku.startsWith(masterPrefix + "-")) {
-              const remainder = rawSku.slice(masterPrefix.length + 1);
-              const parts = remainder.split("-");
-              if (parts.length >= 2) {
-                if (!vColor) vColor = parts[0].toLowerCase().trim();
-                if (!vSize) vSize = parts[parts.length - 1].toLowerCase().trim();
-              } else if (parts.length === 1) {
-                if (!vSize) vSize = parts[0].toLowerCase().trim();
-              }
-            } else {
-              const parts = rawSku.split("-");
-              if (parts.length >= 2) {
-                if (!vSize) vSize = parts[parts.length - 1].toLowerCase().trim();
-                if (!vColor) vColor = parts[parts.length - 2].toLowerCase().trim();
-              }
-            }
-          }
-
-          // A size is removed if it was part of the product's defined sizes, but is no longer in validSizes
-          const isSizeRemoved = Boolean(
-            vSize &&
-            oldProductSizes.length > 0 &&
-            oldProductSizes.includes(vSize) &&
-            !validSizes.includes(vSize)
-          );
-
-          // A color is removed if it was part of the product's defined colors, but is no longer in validColors
-          const isColorRemoved = Boolean(
-            vColor &&
-            oldProductColors.length > 0 &&
-            oldProductColors.includes(vColor) &&
-            !validColors.includes(vColor)
-          );
-
-          // An attribute was deleted and this unmatched variant is an obsolete combination
-          const hadDeletedAttribute = deletedIds.length > 0;
-
-          if (isSizeRemoved || isColorRemoved || hadDeletedAttribute) {
+          if (deletedIds.length > 0) {
             removedVariantIds.push(variant.id);
           } else if (isMasterSkuChanged) {
             // Unmatched custom variant whose size/color was NOT removed: update masterSku prefix if needed

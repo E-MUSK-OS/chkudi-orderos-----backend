@@ -364,7 +364,8 @@ export const getInventories = async ({
 
       take: currentLimit,
 
-      orderBy,
+      // Bulk-created inventory rows can share a timestamp across page boundaries.
+      orderBy: [orderBy, { id: "asc" }],
     }),
 
     prisma.productInventory.count({
