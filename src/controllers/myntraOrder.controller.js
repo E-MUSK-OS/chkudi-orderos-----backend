@@ -196,9 +196,10 @@ export const getMyntraInvoiceDetailsController = async (req, res, next) => {
 
 export const getMyntraPacketDocumentController = async (req, res, next) => {
   try {
+    const resolvedType = req.query?.type || res.locals?.documentType || "invoice";
     const data = await getMyntraPacketDocumentService(req.user.id, {
       packetId: req.params.packetId,
-      docType: req.query?.type === "shippingLabel" ? "shippingLabel" : "invoice",
+      docType: resolvedType === "shippingLabel" ? "shippingLabel" : "invoice",
     });
     return res.status(200).json({ success: true, data });
   } catch (err) {

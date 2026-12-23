@@ -80,11 +80,11 @@ partnerRouter.get("/packet/:packetId/invoice-details", verifyJWT, getMyntraInvoi
 partnerRouter.get("/packet/:packetId/getInvoiceDetails", verifyJWT, getMyntraInvoiceDetailsController);
 partnerRouter.get("/packet/:packetId/document", verifyJWT, getMyntraPacketDocumentController);
 partnerRouter.get("/packet/:packetId/getDocument", verifyJWT, (req, res, next) => {
-  req.query = { ...(req.query || {}), type: req.query?.type || "invoice" };
+  res.locals.documentType = req.query?.type || "invoice";
   return getMyntraPacketDocumentController(req, res, next);
 });
 partnerRouter.get("/packet/:packetId/shippingLabel", verifyJWT, (req, res, next) => {
-  req.query = { ...(req.query || {}), type: "shippingLabel" };
+  res.locals.documentType = "shippingLabel";
   return getMyntraPacketDocumentController(req, res, next);
 });
 partnerRouter.get("/packet/:packetId/creditNoteDetails", verifyJWT, getMyntraPacketCreditNoteDetailsController);
