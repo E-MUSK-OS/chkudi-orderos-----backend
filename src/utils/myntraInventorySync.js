@@ -13,6 +13,18 @@ export const isMyntraMarketplaceEnabled = (marketplace) => {
   );
 };
 
+export const resolveMyntraSku = (variant, product) => {
+  if (!isMyntraMarketplaceEnabled(product?.marketplace)) return "";
+  return String(
+    variant?.myntraSku ||
+      product?.myntraSku ||
+      variant?.variantSku ||
+      product?.sku ||
+      product?.masterSku ||
+      ""
+  ).trim();
+};
+
 export const pushMyntraInventoryBestEffort = async (
   userId,
   entries,

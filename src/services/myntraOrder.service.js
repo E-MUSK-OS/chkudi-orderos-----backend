@@ -72,28 +72,28 @@ function extractOrderFields(payload) {
   const root = payload?.data || payload?.order || payload || {};
   const sellerOrderId = String(
     root.sellerOrderId ||
-      root.orderId ||
-      root.order_id ||
-      root.storeOrderId ||
-      ""
+    root.orderId ||
+    root.order_id ||
+    root.storeOrderId ||
+    ""
   ).trim();
 
   const packetId =
     String(
       root.packetId ||
-        root.packet_id ||
-        root.sellerPacketId ||
-        root.packets?.[0]?.packetId ||
-        ""
+      root.packet_id ||
+      root.sellerPacketId ||
+      root.packets?.[0]?.packetId ||
+      ""
     ).trim() || null;
 
   const trackingNumber =
     String(
       root.trackingNumber ||
-        root.tracking_number ||
-        root.awb ||
-        root.packets?.[0]?.trackingNumber ||
-        ""
+      root.tracking_number ||
+      root.awb ||
+      root.packets?.[0]?.trackingNumber ||
+      ""
     ).trim() || null;
 
   const lines = Array.isArray(root.orderLineEntries)
@@ -1728,7 +1728,7 @@ export const processMyntraPickingService = async (
               invoiceDate: String(sellerInvoice.invoiceDate || "").trim(),
               unitTotalAmount: Number(sellerInvoice.unitTotalAmount || 0),
               ...(Array.isArray(sellerInvoice.taxEntries) &&
-              sellerInvoice.taxEntries.length > 0
+                sellerInvoice.taxEntries.length > 0
                 ? { taxEntries: sellerInvoice.taxEntries }
                 : {}),
             };
@@ -2155,8 +2155,8 @@ export const handleMyntraOutboundPacketEventService = async (
 
   const existing = cleanPacketId
     ? await prisma.myntraOrder.findFirst({
-        where: { userId: target.userId, packetId: cleanPacketId },
-      })
+      where: { userId: target.userId, packetId: cleanPacketId },
+    })
     : null;
 
   if (existing) {

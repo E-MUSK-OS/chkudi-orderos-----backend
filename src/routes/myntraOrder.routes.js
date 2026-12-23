@@ -2,6 +2,12 @@ import { Router } from "express";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import { verifyMyntraWebhookAuth } from "../middleware/myntraWebhookAuth.middleware.js";
 import {
+  applyMyntraDiscountController,
+  deleteMyntraDiscountController,
+  listMyntraDiscountsController,
+  resyncMyntraDiscountController,
+} from "../controllers/myntraDiscount.controller.js";
+import {
   acceptMyntraOrderController,
   cancelMyntraOrderItemsController,
   downloadMyntraCreditNoteController,
@@ -156,5 +162,11 @@ const OUTBOUND_WEBHOOK_EVENTS = [
 for (const eventType of OUTBOUND_WEBHOOK_EVENTS) {
   router.post(`/webhooks/${eventType}`, verifyMyntraWebhookAuth, receiveMyntraWebhookController(eventType));
 }
+
+// Myntra Discount Management (DB + /partner/v4/discount/override)
+router.get("/discounts", verifyJWT, listMyntraDiscountsController);
+router.post("/discounts", verifyJWT, applyMyntraDiscountController);
+router.post("/discounts/:id/resync", verifyJWT, resyncMyntraDiscountController);
+router.delete("/discounts/:id", verifyJWT, deleteMyntraDiscountController);
 
 export default router;

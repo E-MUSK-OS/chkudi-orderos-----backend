@@ -1192,6 +1192,32 @@ model MyntraReturn {
   @@map("Myntra_Returns")
 }
 
+model MyntraDiscount {
+  id                   String   @id @default(cuid())
+  userId               String
+  marketplaceAccountId String?
+  accountLabel         String?
+  sku                  String
+  discountType         String   @default("FlatPercent")
+  discount             Float
+  startDate            DateTime
+  endDate              DateTime
+  startDateStr         String
+  endDateStr           String
+  status               String   @default("ACTIVE")
+  syncStatus           String   @default("SYNCED")
+  syncMessage          String?
+  rawResponse          Json?
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([sku])
+  @@index([status])
+  @@map("Myntra_Discounts")
+}
+
 model FlipkartImport {
   id          String   @id @default(cuid())
   fsn         String

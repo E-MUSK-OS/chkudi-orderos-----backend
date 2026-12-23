@@ -22,6 +22,7 @@ import {
 import {
   isMyntraMarketplaceEnabled,
   pushMyntraInventoryBestEffort,
+  resolveMyntraSku,
 } from "../utils/myntraInventorySync.js";
 
 export const syncProductInventoryService = async (
@@ -103,9 +104,7 @@ export const syncProductInventoryService = async (
     const myntraEntries = [];
 
     for (const variant of variants) {
-      const myntraSku = isMyntraMarketplaceEnabled(product.marketplace)
-        ? String(variant.myntraSku || product.myntraSku || "").trim()
-        : "";
+      const myntraSku = resolveMyntraSku(variant, product);
       for (const warehouse of targetWarehouses) {
         const customAlloc = allocationMap.get(warehouse.id);
         const targetStock = customAlloc ? customAlloc.openingStock : openingStock;
@@ -190,8 +189,9 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
         select: {
           id: true,
           productId: true,
+          variantSku: true,
           myntraSku: true,
-          product: { select: { openingStock: true, reorderLevelStock: true, myntraSku: true, marketplace: true } },
+          product: { select: { openingStock: true, reorderLevelStock: true, sku: true, masterSku: true, myntraSku: true, marketplace: true } },
           inventories: { select: { warehouseId: true } },
         },
       }),
@@ -218,11 +218,11 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
 
     for (const v of variants) {
       const existingWhIds = new Set((v.inventories || []).map((inv) => inv.warehouseId));
+      // Respect explicit warehouse selections: only backfill all warehouses when none exist yet.
+      if (existingWhIds.size > 0) continue;
       const openingStock = Number(v.product?.openingStock) || 0;
       const reorderLevel = Number(v.product?.reorderLevelStock) || 10;
-      const myntraSku = isMyntraMarketplaceEnabled(v.product?.marketplace)
-        ? String(v.myntraSku || v.product?.myntraSku || "").trim()
-        : "";
+      const myntraSku = resolveMyntraSku(v, v.product);
 
       for (const w of warehouses) {
         if (!existingWhIds.has(w.id)) {
@@ -327,6 +327,9 @@ export const ensureAllUserProductsInventoryService = async (userId) => {
       const reorderLevel = Number(product.reorderLevelStock) || 10;
 
       for (const variant of variants) {
+        // Respect explicit warehouse selections: if the variant already has inventory
+        // in at least one warehouse, do not backfill unselected warehouses.
+        if ((variant.inventories || []).length > 0) continue;
         for (const warehouse of warehouses) {
           const hasInv = (variant.inventories || []).some(
             (inv) => inv.warehouseId === warehouse.id
@@ -375,9 +378,11 @@ export const getCountCatalogService = async (userId) => {
       select: {
         id: true, productId: true, variantSku: true, asin: true, myntraSku: true, fsnCode: true,
         product: { select: { id: true, masterSku: true, productName: true, asin: true, colors: true, sizeList: true } },
-        attributes: { select: {
-          attributeValue: true, productAttribute: { select: { attributeName: true } },
-        } },
+        attributes: {
+          select: {
+            attributeValue: true, productAttribute: { select: { attributeName: true } },
+          }
+        },
       },
     }),
   ]);
@@ -649,15 +654,10 @@ export const adjustInventoryService = async (id, userId, data, options = {}) => 
     );
     */
 
-    const myntraSku = isMyntraMarketplaceEnabled(
-      inventoryWithRelations?.productVariant?.product?.marketplace
-    )
-      ? String(
-          inventoryWithRelations?.productVariant?.myntraSku ||
-            inventoryWithRelations?.productVariant?.product?.myntraSku ||
-            ""
-        ).trim()
-      : "";
+    const myntraSku = resolveMyntraSku(
+      inventoryWithRelations?.productVariant,
+      inventoryWithRelations?.productVariant?.product
+    );
     if (myntraSku) {
       myntraSyncEntry = {
         skuCode: myntraSku,
@@ -1262,15 +1262,10 @@ export const importInventoryService = async (userId, file) => {
         //   });
         // }
 
-        const myntraSku = isMyntraMarketplaceEnabled(
-          inventory.productVariant?.product?.marketplace
-        )
-          ? String(
-              inventory.productVariant?.myntraSku ||
-                inventory.productVariant?.product?.myntraSku ||
-                ""
-            ).trim()
-          : "";
+        const myntraSku = resolveMyntraSku(
+          inventory.productVariant,
+          inventory.productVariant?.product
+        );
         if (myntraSku) {
           myntraEntries.push({
             skuCode: myntraSku,
@@ -1432,23 +1427,17 @@ export const uploadCurrentStockFromExcelService = async (
         warehouse: { select: { warehouseCode: true } },
         productVariant: {
           select: {
+            variantSku: true,
             myntraSku: true,
-            product: { select: { myntraSku: true, marketplace: true } },
+            product: { select: { sku: true, masterSku: true, myntraSku: true, marketplace: true } },
           },
         },
       },
     });
 
     const myntraEntries = updatedInventories
-      .filter((inv) =>
-        isMyntraMarketplaceEnabled(inv.productVariant?.product?.marketplace)
-      )
       .map((inv) => ({
-        skuCode: String(
-          inv.productVariant?.myntraSku ||
-            inv.productVariant?.product?.myntraSku ||
-            ""
-        ).trim(),
+        skuCode: resolveMyntraSku(inv.productVariant, inv.productVariant?.product),
         warehouseId: inv.warehouse?.warehouseCode || "WH1",
         count: inv.availableStock ?? 0,
       }))

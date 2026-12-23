@@ -4,6 +4,7 @@ import { findActiveUserSession } from "../repositories/rememberMe.repository.js"
 import { STEP_UP_FRESH_MS } from "../config/rememberMe.config.js";
 import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
 import { enforceMountedRoutePermission } from "./permission.middleware.js";
+import { isDatabaseConnectionError } from "../utils/dbError.js";
 
 export const verifyJWT = async (req, res, next) => {
   try {
@@ -88,6 +89,13 @@ export const verifyJWT = async (req, res, next) => {
 
     return enforceMountedRoutePermission(req, res, next);
   } catch (error) {
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please check your internet connection.",
+      });
+    }
     return res.status(401).json({
       success: false,
       message: "Invalid access token",

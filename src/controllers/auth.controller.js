@@ -32,6 +32,7 @@ import {
 } from "../services/rememberMe.service.js";
 import { logUserActivity } from "../services/userHistory.service.js";
 import { normalizeIpAddress, parseDeviceSummary } from "../middleware/activityLogger.middleware.js";
+import { isDatabaseConnectionError } from "../utils/dbError.js";
 import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
 import { findUserById } from "../repositories/auth.repository.js";
 import {
@@ -254,6 +255,13 @@ export const logout = async (req, res) => {
       message: "Logout successful",
     });
   } catch (error) {
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please check your internet connection.",
+      });
+    }
     clearAuthCookies(req, res);
     if (error instanceof ZodError) {
       return res.status(400).json({
@@ -286,6 +294,13 @@ export const refreshToken = async (req, res) => {
       data: tokens,
     });
   } catch (error) {
+    if (isDatabaseConnectionError(error)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please check your internet connection.",
+      });
+    }
     clearAuthCookies(req, res);
     if (error instanceof ZodError) {
       return res.status(400).json({
@@ -490,7 +505,14 @@ export const rememberLogin = async (req, res) => {
         requiresStepUp: Boolean(outcome.requiresStepUp),
       },
     });
-  } catch {
+  } catch (err) {
+    if (isDatabaseConnectionError(err)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service temporarily unavailable. Please check your internet connection.",
+      });
+    }
     // Fail closed if DB or internal dependency fails
     clearRememberMeCookie(req, res);
     return res.status(503).json({

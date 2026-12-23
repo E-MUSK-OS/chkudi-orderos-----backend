@@ -504,8 +504,8 @@ function mergeEventChanges(events, primaryEvent, reqBody, resData) {
       ev.label && ev.label !== primaryEvent?.label
         ? `${ev.label} • `
         : CHILD_OR_JOIN_MODELS.has(ev.model)
-        ? `${formatModelDisplayName(ev.model)} • `
-        : "";
+          ? `${formatModelDisplayName(ev.model)} • `
+          : "";
 
     for (const ch of ev.changes) {
       pushChange({
@@ -1064,7 +1064,7 @@ export const activityLoggerMiddleware = (req, res, next) => {
       .then((row) => {
         ctx.rawBeforeRecord = row;
       })
-      .catch(() => {})
+      .catch(() => { })
       .finally(() => {
         activityContextStorage.run(ctx, () => next());
       });
