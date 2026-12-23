@@ -780,6 +780,50 @@ model MaterialVariantAttribute {
   @@index([materialAttributeId])
 }
 
+model StockCountSession {
+  id                String    @id
+  ownerId           String
+  staffUserId       String
+  warehouseId       String?
+  warehouseName     String?
+  status            String    @default("IN_PROGRESS")
+  startedAt         DateTime  @default(now())
+  completedAt       DateTime?
+  durationSeconds   Int       @default(0)
+  productsCounted   Int       @default(0)
+  totalUnitsCounted Int       @default(0)
+  countedVariantIds String[]  @default([])
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @default(now())
+  variantTimings    Json      @default("[]")
+
+  @@index([ownerId, status])
+  @@index([ownerId, startedAt])
+}
+
+model StockVariationApproval {
+  id                 String    @id
+  ownerId            String
+  inventoryId        String
+  productVariantId   String
+  warehouseId        String
+  requestedByUserId  String
+  sheetStock         Int       @default(0)
+  previousStock      Int       @default(0)
+  requestedStock     Int       @default(0)
+  difference         Int       @default(0)
+  variationThreshold Int       @default(0)
+  reason             String?
+  status             String    @default("PENDING")
+  reviewedByUserId   String?
+  reviewedAt         DateTime?
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @default(now())
+
+  @@index([ownerId, status])
+  @@index([inventoryId, status])
+}
+
 model ProductInventory {
   id                    String         @id @default(cuid())
   productVariantId      String
