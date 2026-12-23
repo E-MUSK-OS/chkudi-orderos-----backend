@@ -102,6 +102,9 @@ model User {
   amazonNotificationSubscriptions AmazonNotificationSubscription[]
   flipkartOrders            FlipkartOrder[]
   flipkartProcessBatches    FlipkartProcessBatch[]
+  myntraOrders              MyntraOrder[]
+  myntraPicklists           MyntraPicklist[]
+  myntraReturns             MyntraReturn[]
   myntraImports             MyntraImport[]
   flipkartImports           FlipkartImport[]
   companyEntities           Company[]                 @relation("UserCompanyEntities")
@@ -1124,6 +1127,9 @@ model MyntraOrder {
   orderedOn            DateTime @default(now())
   rawPayload           Json?
   lastWebhookEvent     String?
+  picklistId           String?
+  picklist             MyntraPicklist? @relation(fields: [picklistId], references: [picklistId], onDelete: SetNull)
+  user                 User            @relation(fields: [userId], references: [id], onDelete: Cascade)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
 
@@ -1131,8 +1137,59 @@ model MyntraOrder {
   @@index([userId])
   @@index([marketplaceAccountId])
   @@index([packetId])
+  @@index([picklistId])
   @@index([status])
   @@map("Myntra_Orders")
+}
+
+model MyntraPicklist {
+  id            String        @id @default(cuid())
+  userId        String
+  picklistId    String        @unique
+  status        String        @default("PICK_INITIATED")
+  orderCount    Int           @default(0)
+  totalQuantity Int           @default(0)
+  type          String        @default("Single")
+  orders        MyntraOrder[]
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  @@index([userId])
+  @@index([status])
+  @@map("Myntra_Picklists")
+}
+
+model MyntraReturn {
+  id                   String    @id @default(cuid())
+  userId               String
+  marketplaceAccountId String?
+  returnId             String
+  returnReferenceId    String?
+  returnType           String    @default("CUSTOMER_RETURN")
+  status               String    @default("CONFIRMED")
+  sellerOrderId        String?
+  packetId             String?
+  orderLineId          String?
+  trackingNumber       String?
+  returnWarehouseCode  String?
+  reason               String?
+  items                Json?
+  createdOn            DateTime?
+  rawPayload           Json?
+  lastWebhookEvent     String?
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  @@unique([userId, returnId])
+  @@index([userId])
+  @@index([marketplaceAccountId])
+  @@index([sellerOrderId])
+  @@index([packetId])
+  @@index([returnType])
+  @@index([status])
+  @@map("Myntra_Returns")
 }
 
 model FlipkartImport {
