@@ -1,5 +1,6 @@
 import prisma from "../config/prisma.js";
 import { saveBase64Media } from "../utils/companyMediaNasPath.js";
+import { parseAndValidateEmployeeExcel } from "../utils/employeeExcelImport.js";
 
 const parseDateSafe = (val) => {
   if (!val || val === "" || val === "-") return null;
@@ -16,6 +17,27 @@ const parseDateSafe = (val) => {
 const buildFullName = (firstName, middleName, lastName) => {
   const parts = [firstName, middleName, lastName].filter((p) => Boolean(p && p.trim()));
   return parts.join(" ").trim();
+};
+
+/** Split a fullName string cleanly into firstName, middleName, lastName without synthetic suffixes. */
+export const splitEmployeeFullName = (rawFullName) => {
+  const normalized = String(rawFullName || "").trim().replace(/\s+/g, " ");
+  const parts = normalized.split(" ").filter(Boolean);
+  if (parts.length === 0) {
+    return { firstName: "Staff", middleName: null, lastName: "", fullName: "Staff" };
+  }
+  if (parts.length === 1) {
+    return { firstName: parts[0], middleName: null, lastName: "", fullName: parts[0] };
+  }
+  if (parts.length === 2) {
+    return { firstName: parts[0], middleName: null, lastName: parts[1], fullName: normalized };
+  }
+  return {
+    firstName: parts[0],
+    middleName: parts.slice(1, -1).join(" "),
+    lastName: parts[parts.length - 1],
+    fullName: normalized,
+  };
 };
 
 const processDocumentsList = async (rawDocs, empId) => {
@@ -145,7 +167,7 @@ export const createEmployeeService = async (userId, data, authUser) => {
 
 export const getEmployeesService = async (userId, query = {}) => {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.max(1, Math.min(100, parseInt(query.limit, 10) || 20));
+  const limit = Math.max(1, Math.min(1000, parseInt(query.limit, 10) || 20));
   const skip = (page - 1) * limit;
 
   const where = {
@@ -267,15 +289,29 @@ export const updateEmployeeService = async (id, userId, data, authUser) => {
     throw err;
   }
 
-  const firstName = data.firstName !== undefined ? data.firstName : existing.firstName;
-  const middleName = data.middleName !== undefined ? data.middleName : existing.middleName;
-  const lastName = data.lastName !== undefined ? data.lastName : existing.lastName;
-  const fullName = buildFullName(firstName, middleName, lastName);
+  const hasExplicitNameParts =
+    data.firstName !== undefined || data.middleName !== undefined || data.lastName !== undefined;
+  let firstName;
+  let middleName;
+  let lastName;
+  let fullName;
+
+  if (data.fullName !== undefined && String(data.fullName).trim() && !hasExplicitNameParts) {
+    ({ firstName, middleName, lastName, fullName } = splitEmployeeFullName(data.fullName));
+  } else {
+    firstName = data.firstName !== undefined ? data.firstName : existing.firstName;
+    middleName = data.middleName !== undefined ? data.middleName : existing.middleName;
+    lastName = data.lastName !== undefined ? data.lastName : existing.lastName;
+    fullName = buildFullName(firstName, middleName, lastName);
+  }
 
   const updatedByName = authUser?.fullName || authUser?.username || authUser?.email || "Admin";
 
   const updateData = {
     ...data,
+    firstName,
+    middleName,
+    lastName,
     fullName,
     updatedByName,
   };
@@ -342,4 +378,166 @@ export const deleteEmployeeService = async (id, userId) => {
   });
 
   return true;
+};
+
+export const importEmployeesFromExcelService = async (userId, file, authUser) => {
+  if (!file || !file.buffer) {
+    const err = new Error("No Excel file uploaded.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const validRows = parseAndValidateEmployeeExcel(file.buffer);
+  const existingEmployees = await prisma.employee.findMany({
+    where: { userId },
+    select: {
+      id: true,
+      employeeId: true,
+      contactNo: true,
+      email: true,
+      machineCode: true,
+      department: true,
+      designation: true,
+      aadhaarNo: true,
+      bankName: true,
+      accountNumber: true,
+      ifscCode: true,
+    },
+  });
+
+  const byEmpId = new Map();
+  const byContact = new Map();
+  const byEmail = new Map();
+  let maxEmpNum = 0;
+  const indexEmp = (e) => {
+    if (e.employeeId) {
+      byEmpId.set(e.employeeId.toLowerCase(), e);
+      const m = String(e.employeeId).match(/(\d+)$/);
+      if (m) maxEmpNum = Math.max(maxEmpNum, parseInt(m[1], 10));
+    }
+    if (e.contactNo) byContact.set(e.contactNo, e);
+    if (e.email) byEmail.set(e.email.toLowerCase(), e);
+  };
+  existingEmployees.forEach(indexEmp);
+
+  // Reserve explicit Employee IDs present in the upload so blank auto-gen IDs never collide within the batch.
+  const reservedEmpIds = new Set(byEmpId.keys());
+  for (const row of validRows) {
+    if (row.employeeId) reservedEmpIds.add(row.employeeId.toLowerCase());
+  }
+
+  const createdByName = authUser?.fullName || authUser?.username || authUser?.email || "Admin";
+  const toCreate = [];
+  const toUpdate = [];
+
+  for (const row of validRows) {
+    const existing = row.employeeId
+      ? byEmpId.get(row.employeeId.toLowerCase())
+      : (row.contactNo && byContact.get(row.contactNo)) ||
+        (row.email && byEmail.get(row.email.toLowerCase()));
+
+    const { firstName, middleName, lastName, fullName } = splitEmployeeFullName(row.fullName);
+
+    if (existing && existing.id) {
+      toUpdate.push({
+        id: existing.id,
+        data: {
+          employeeId: row.employeeId || existing.employeeId,
+          machineCode: row.machineCode ?? existing.machineCode,
+          firstName,
+          middleName,
+          lastName,
+          fullName,
+          department: row.department ?? existing.department,
+          designation: row.designation ?? existing.designation,
+          contactNo: row.contactNo,
+          email: row.email ?? existing.email,
+          aadhaarNo: row.aadharNo ?? existing.aadhaarNo,
+          bankName: row.bankName ?? existing.bankName,
+          accountNumber: row.accountNumber ?? existing.accountNumber,
+          ifscCode: row.ifscCode ?? existing.ifscCode,
+        },
+      });
+    } else if (existing) {
+      Object.assign(existing, {
+        employeeId: row.employeeId || existing.employeeId,
+        machineCode: row.machineCode ?? existing.machineCode,
+        firstName,
+        middleName,
+        lastName,
+        fullName,
+        department: row.department ?? existing.department,
+        designation: row.designation ?? existing.designation,
+        contactNo: row.contactNo,
+        email: row.email ?? existing.email,
+        aadhaarNo: row.aadharNo ?? existing.aadhaarNo,
+        bankName: row.bankName ?? existing.bankName,
+        accountNumber: row.accountNumber ?? existing.accountNumber,
+        ifscCode: row.ifscCode ?? existing.ifscCode,
+      });
+    } else {
+      let generatedEmpId = row.employeeId;
+      if (!generatedEmpId) {
+        do {
+          maxEmpNum++;
+          generatedEmpId = `EMP-${String(maxEmpNum).padStart(3, "0")}`;
+        } while (reservedEmpIds.has(generatedEmpId.toLowerCase()));
+      }
+      reservedEmpIds.add(generatedEmpId.toLowerCase());
+      const newEmp = {
+        userId,
+        employeeId: generatedEmpId,
+        machineCode: row.machineCode || null,
+        firstName,
+        middleName,
+        lastName,
+        fullName,
+        department: row.department || "Production",
+        designation: row.designation || "Staff",
+        contactNo: row.contactNo,
+        email: row.email || null,
+        aadhaarNo: row.aadharNo || null,
+        bankName: row.bankName || null,
+        accountNumber: row.accountNumber || null,
+        ifscCode: row.ifscCode || null,
+        country: "India",
+        salaryType: "Salaried",
+        basicSalary: 0.0,
+        wageRate: 0.0,
+        documents: [],
+        isActive: true,
+        createdByName,
+        updatedByName: createdByName,
+      };
+      toCreate.push(newEmp);
+      indexEmp(newEmp);
+    }
+  }
+
+  let importedCount = 0;
+  let updatedCount = 0;
+
+  if (toCreate.length > 0) {
+    const res = await prisma.employee.createMany({ data: toCreate });
+    importedCount = res.count;
+  }
+
+  for (let i = 0; i < toUpdate.length; i += 10) {
+    const batch = toUpdate.slice(i, i + 10);
+    await Promise.all(batch.map((u) => updateEmployeeService(u.id, userId, u.data, authUser)));
+    updatedCount += batch.length;
+  }
+
+  let message = "";
+  if (importedCount > 0 && updatedCount > 0) {
+    message = `Successfully imported ${importedCount} new employee(s) and updated ${updatedCount} existing employee(s).`;
+  } else if (importedCount > 0) {
+    message = `Successfully imported ${importedCount} new employee(s).`;
+  } else if (updatedCount > 0) {
+    message = `Successfully updated ${updatedCount} existing employee(s).`;
+  } else {
+    message = "No employee records were processed.";
+  }
+
+  return { importedCount, updatedCount, message };
 };

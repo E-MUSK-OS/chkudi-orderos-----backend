@@ -25,6 +25,7 @@ import {
   deleteProductImageService,
   reorderProductImagesService,
 } from "../services/product.service.js";
+import { validateProductBlankTemplateExcel } from "../utils/profileExcelImports.js";
 
 // ======================================================
 // Create Product
@@ -265,11 +266,40 @@ export const importProductsFromExcel = async (req, res, next) => {
       });
     }
 
+    if (req.body?.strictTemplate === "true" || req.query?.strictTemplate === "true") {
+      validateProductBlankTemplateExcel(req.file.buffer);
+    }
+
     const result = await importProductsFromExcelService(
       req.user.id,
       req.file.buffer,
       req.body?.mode === "create",
+      { updateOnly: req.body?.mode === "update" },
     );
+
+    if (result.errors && result.errors.length > 0) {
+      const preview = result.errors
+        .slice(0, 5)
+        .map((e) => (e?.row ? `Row ${e.row}: ${e.error || e.message}` : e?.error || String(e)))
+        .join(" | ");
+      const suffix =
+        result.errors.length > 5
+          ? ` (and ${result.errors.length - 5} more error(s))`
+          : "";
+      return res.status(400).json({
+        success: false,
+        message: `${preview}${suffix}`,
+        data: result,
+      });
+    }
+
+    if (result.importedCount === 0 && result.updatedCount === 0) {
+      return res.status(400).json({
+        success: false,
+        message: result.message || "No valid product records were processed.",
+        data: result,
+      });
+    }
 
     return res.status(200).json({
       success: true,

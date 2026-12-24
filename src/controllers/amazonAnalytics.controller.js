@@ -1,6 +1,8 @@
-import { PrismaClient } from "@prisma/client";
-
-const prisma = new PrismaClient();
+import prisma from "../config/prisma.js";
+import {
+  isValidProductAnalyticsUrl,
+  parseAndValidateProductAnalyticsExcel,
+} from "../utils/profileExcelImports.js";
 
 export const getAmazonAnalytics = async (req, res, next) => {
   try {
@@ -34,7 +36,8 @@ export const getAmazonAnalytics = async (req, res, next) => {
 export const uploadAmazonAnalytics = async (req, res, next) => {
   try {
     const userId = req.user.id;
-    const { data } = req.body;
+    const { data, updateOnly } = req.body;
+    const isUpdateOnly = updateOnly === true || updateOnly === "true";
 
     if (!data || !Array.isArray(data) || data.length === 0) {
       return res.status(400).json({
@@ -46,7 +49,7 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
     const VALID_DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
     const validationErrors = [];
 
-    // Deduplicate and validate records
+    // Deduplicate case-insensitively by Seller SKU and validate records
     const deduplicatedMap = new Map();
 
     for (let i = 0; i < data.length; i++) {
@@ -61,6 +64,10 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
       const rawSku = item.sku !== undefined && item.sku !== null ? String(item.sku).trim() : "";
       if (!rawSku) {
         validationErrors.push(`Row ${rowNum}: Missing 'Seller SKU'. Seller SKU is required for every row.`);
+        continue;
+      }
+      if (rawSku.length > 255) {
+        validationErrors.push(`Row ${rowNum} (${rawSku.slice(0, 30)}...): Seller SKU must be at most 255 characters.`);
         continue;
       }
 
@@ -80,10 +87,10 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
       let normalizedUrl = undefined;
       if (item.url !== undefined && item.url !== null && String(item.url).trim() !== "") {
         let rawUrl = String(item.url).trim();
-        if (rawUrl.startsWith("www.")) {
+        if (/^www\./i.test(rawUrl)) {
           rawUrl = `https://${rawUrl}`;
         }
-        if (!/^https?:\/\//i.test(rawUrl)) {
+        if (!isValidProductAnalyticsUrl(rawUrl)) {
           validationErrors.push(
             `Row ${rowNum} (${rawSku}): Invalid Product URL '${rawUrl}'. Must be a valid web link (e.g. https://www.amazon.in/dp/B0...).`
           );
@@ -92,15 +99,23 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
         }
       }
 
-      const operatorName =
-        item.operatorName !== undefined && item.operatorName !== null
-          ? String(item.operatorName).trim() || undefined
-          : undefined;
+      let operatorName = undefined;
+      if (item.operatorName !== undefined && item.operatorName !== null) {
+        const trimmedOp = String(item.operatorName).trim();
+        if (trimmedOp.length > 255) {
+          validationErrors.push(
+            `Row ${rowNum} (${rawSku}): Operator Name must be at most 255 characters.`
+          );
+        } else if (trimmedOp) {
+          operatorName = trimmedOp;
+        }
+      }
 
-      const existing = deduplicatedMap.get(rawSku) || {};
-      deduplicatedMap.set(rawSku, {
+      const skuKey = rawSku.toLowerCase();
+      const existing = deduplicatedMap.get(skuKey) || {};
+      deduplicatedMap.set(skuKey, {
         ...existing,
-        sku: rawSku,
+        sku: existing.sku || rawSku,
         ...(normalizedUrl ? { url: normalizedUrl } : {}),
         ...(operatorName !== undefined ? { operatorName } : {}),
         ...(normalizedDay !== undefined ? { day: normalizedDay } : {}),
@@ -128,22 +143,39 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
       });
     }
 
-    // For items that don't have a URL, verify they already exist in the database
-    const itemsWithoutUrl = processedItems.filter((item) => !item.url);
-    if (itemsWithoutUrl.length > 0) {
-      const existingRecords = await prisma.amazonAnalytics.findMany({
-        where: {
-          userId,
-          sku: { in: itemsWithoutUrl.map((i) => i.sku) },
-        },
-        select: { sku: true },
-      });
-      const existingSkuSet = new Set(existingRecords.map((r) => r.sku));
+    // Match existing records case-insensitively so updates never create case-duplicate SKUs
+    const existingRecords = await prisma.amazonAnalytics.findMany({
+      where: { userId },
+      select: { id: true, sku: true },
+    });
+    const existingByLowerSku = new Map(
+      existingRecords.map((r) => [String(r.sku).toLowerCase(), r])
+    );
 
-      const missingNewRecords = itemsWithoutUrl.filter((i) => !existingSkuSet.has(i.sku));
+    if (isUpdateOnly) {
+      const missingRecords = processedItems.filter(
+        (i) => !existingByLowerSku.has(i.sku.toLowerCase())
+      );
+      if (missingRecords.length > 0) {
+        const missingSkus = missingRecords.map((i) => i.sku);
+        const skuListStr =
+          missingSkus.slice(0, 3).join(", ") +
+          (missingSkus.length > 3 ? ` (+${missingSkus.length - 3} more)` : "");
+        return res.status(400).json({
+          status: "fail",
+          message: `Seller SKU(s) [${skuListStr}] do not exist in your database. Update mode can only modify existing records.`,
+        });
+      }
+    } else {
+      const itemsWithoutUrl = processedItems.filter((item) => !item.url);
+      const missingNewRecords = itemsWithoutUrl.filter(
+        (i) => !existingByLowerSku.has(i.sku.toLowerCase())
+      );
       if (missingNewRecords.length > 0) {
         const missingSkus = missingNewRecords.map((i) => i.sku);
-        const skuListStr = missingSkus.slice(0, 3).join(", ") + (missingSkus.length > 3 ? ` (+${missingSkus.length - 3} more)` : "");
+        const skuListStr =
+          missingSkus.slice(0, 3).join(", ") +
+          (missingSkus.length > 3 ? ` (+${missingSkus.length - 3} more)` : "");
         return res.status(400).json({
           status: "fail",
           message: `Seller SKU(s) [${skuListStr}] do not exist in your database. A Product URL is required to create new tracking records.`,
@@ -151,8 +183,21 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
       }
     }
 
-    // Upsert each item
-    const upsertPromises = processedItems.map((item) => {
+    const txOps = processedItems.map((item) => {
+      const matched = existingByLowerSku.get(item.sku.toLowerCase());
+      const updateData = {
+        ...(item.url ? { url: item.url } : {}),
+        ...(item.operatorName !== undefined ? { operatorName: item.operatorName } : {}),
+        ...(item.day !== undefined ? { day: item.day } : {}),
+      };
+
+      if (matched) {
+        return prisma.amazonAnalytics.update({
+          where: { id: matched.id },
+          data: updateData,
+        });
+      }
+
       return prisma.amazonAnalytics.upsert({
         where: {
           userId_sku: {
@@ -160,11 +205,7 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
             sku: item.sku,
           },
         },
-        update: {
-          ...(item.url ? { url: item.url } : {}),
-          ...(item.operatorName !== undefined ? { operatorName: item.operatorName } : {}),
-          ...(item.day !== undefined ? { day: item.day } : {}),
-        },
+        update: updateData,
         create: {
           userId,
           sku: item.sku,
@@ -175,7 +216,7 @@ export const uploadAmazonAnalytics = async (req, res, next) => {
       });
     });
 
-    await prisma.$transaction(upsertPromises);
+    await prisma.$transaction(txOps);
 
     res.status(200).json({
       status: "success",
@@ -291,6 +332,28 @@ export const deleteAmazonAnalytics = async (req, res, next) => {
       message: "Amazon Analytics record deleted successfully",
     });
   } catch (error) {
+    next(error);
+  }
+};
+
+export const importAmazonAnalyticsFromExcel = async (req, res, next) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: "No Excel file uploaded.",
+      });
+    }
+    const validRows = parseAndValidateProductAnalyticsExcel(req.file.buffer);
+    req.body = { data: validRows };
+    return await uploadAmazonAnalytics(req, res, next);
+  } catch (error) {
+    if (error?.statusCode && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
     next(error);
   }
 };

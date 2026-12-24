@@ -14,7 +14,7 @@ const materialAttributeSchema = z.object({
   attributeValue: z.string().trim().optional(),
 });
 
-export const createMaterialSchema = z.object({
+const sharedMaterialFields = {
   materialName: z
     .string()
     .trim()
@@ -80,12 +80,6 @@ export const createMaterialSchema = z.object({
     .optional()
     .nullable(),
 
-  mrp: z
-    .preprocess(
-      (val) => (val === undefined || val === null ? "" : String(val).trim()),
-      z.string({ required_error: "MRP is required." }).min(1, "MRP is required.")
-    ),
-
   mfgMonth: z
     .string()
     .trim()
@@ -108,13 +102,31 @@ export const createMaterialSchema = z.object({
   // General Details
   sku: z.string().trim().max(100).optional().nullable(),
   manufacturingGroup: z.string().trim().max(100).optional().nullable(),
-  unit: z.string().trim().max(50).optional().nullable().default("Pcs"),
   sizeList: z.string().trim().max(500).optional().nullable(),
-  colors: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional()
-    .default([]),
+  gender: z.string().trim().max(50).optional().nullable(),
+  referenceParty: z.string().trim().max(100).optional().nullable(),
+
+  // Kardex Details
+  costApplyingMode: z.string().trim().max(100).optional().nullable(),
+  purchaseType: z.string().trim().max(100).optional().nullable(),
+  issueMode: z.string().trim().max(100).optional().nullable(),
+  consumptionMode: z.string().trim().max(100).optional().nullable(),
+  isActive: z.boolean().optional(),
+};
+
+const stringOrArrayField = z
+  .array(z.string().trim())
+  .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])));
+
+export const createMaterialSchema = z.object({
+  ...sharedMaterialFields,
+  mrp: z
+    .preprocess(
+      (val) => (val === undefined || val === null ? "" : String(val).trim()),
+      z.string({ required_error: "MRP is required." }).min(1, "MRP is required.")
+    ),
+  unit: z.string().trim().max(50).optional().nullable().default("Pcs"),
+  colors: stringOrArrayField.optional().default([]),
   width: z.number().optional().nullable().default(0),
   widthRangeFrom: z.number().optional().nullable().default(0),
   widthRangeTo: z.number().optional().nullable().default(0),
@@ -128,17 +140,9 @@ export const createMaterialSchema = z.object({
     .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : ["All"])))
     .optional()
     .default(["All"]),
-  gender: z.string().trim().max(50).optional().nullable(),
-  referenceParty: z.string().trim().max(100).optional().nullable(),
-
-  // Kardex Details
-  costApplyingMode: z.string().trim().max(100).optional().nullable(),
   materialCost: z.number().min(0).optional().nullable().default(0),
   salesRate: z.number().min(0).optional().nullable().default(0),
-  purchaseType: z.string().trim().max(100).optional().nullable(),
   isStockDetailsCompulsory: z.boolean().optional().default(false),
-  issueMode: z.string().trim().max(100).optional().nullable(),
-  consumptionMode: z.string().trim().max(100).optional().nullable(),
   isIssuable: z.boolean().optional().default(false),
   isSellable: z.boolean().optional().default(false),
   dealerRate: z.number().min(0).optional().nullable().default(0),
@@ -149,43 +153,48 @@ export const createMaterialSchema = z.object({
   materialPoints: z.number().min(0).optional().nullable().default(1),
   isPaired: z.boolean().optional().default(false),
   availability: z.string().trim().max(50).optional().nullable().default("Public"),
-
   attributes: z.array(materialAttributeSchema).default([]),
-
-  isActive: z.boolean().optional(),
 });
 
 // ======================================================
 // Update Material Validation
 // ======================================================
 
-export const updateMaterialSchema = createMaterialSchema.partial().extend({
-  gender: z.string().trim().max(50).optional().nullable(),
-  referenceParty: z.string().trim().max(100).optional().nullable(),
-  sizeList: z.string().trim().max(500).optional().nullable(),
-  colors: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional(),
-  marketplace: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional(),
-  mrp: z
-    .preprocess(
-      (val) => (val === undefined || val === null ? "" : String(val).trim()),
+// Do NOT inherit create .default(...) values, or partial updates overwrite unit, width, gsm, salesRate, less, and attributes ([] wipes variants!).
+export const updateMaterialSchema = z
+  .object({
+    ...sharedMaterialFields,
+    unit: z.string().trim().max(50).nullable(),
+    colors: stringOrArrayField,
+    width: z.number().nullable(),
+    widthRangeFrom: z.number().nullable(),
+    widthRangeTo: z.number().nullable(),
+    gsm: z.number().nullable(),
+    gsmRangeFrom: z.number().nullable(),
+    gsmRangeTo: z.number().nullable(),
+    ledgerGroup: z.string().trim().max(100).nullable(),
+    less: z.number().nullable(),
+    marketplace: stringOrArrayField,
+    mrp: z.preprocess(
+      (val) => (val === undefined ? undefined : val === null ? "" : String(val).trim()),
       z.string().min(1, "MRP is required.").optional()
     ),
-  materialCost: z.number().min(0).optional().nullable(),
-  dealerRate: z.number().min(0).optional().nullable(),
-  retailRate: z.number().min(0).optional().nullable(),
-  openingStock: z.number().int().min(0).optional().nullable(),
-  reorderLevelStock: z.number().int().min(0).optional().nullable(),
-  minimumStock: z.number().int().min(0).optional().nullable(),
-  materialPoints: z.number().min(0).optional().nullable(),
-  isPaired: z.boolean().optional(),
-  availability: z.string().trim().max(50).optional().nullable(),
-});
+    materialCost: z.number().min(0).nullable(),
+    salesRate: z.number().min(0).nullable(),
+    isStockDetailsCompulsory: z.boolean(),
+    isIssuable: z.boolean(),
+    isSellable: z.boolean(),
+    dealerRate: z.number().min(0).nullable(),
+    retailRate: z.number().min(0).nullable(),
+    openingStock: z.number().int().min(0).nullable(),
+    reorderLevelStock: z.number().int().min(0).nullable(),
+    minimumStock: z.number().int().min(0).nullable(),
+    materialPoints: z.number().min(0).nullable(),
+    isPaired: z.boolean(),
+    availability: z.string().trim().max(50).nullable(),
+    attributes: z.array(materialAttributeSchema),
+  })
+  .partial();
 
 // ======================================================
 // Update Material Status Validation

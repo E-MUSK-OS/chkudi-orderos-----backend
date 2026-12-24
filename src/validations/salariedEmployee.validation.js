@@ -1,16 +1,16 @@
 import { z } from "zod";
 
 export const updateSalaryDetailsSchema = z.object({
-  basicSalary: z.coerce.number().min(0).default(0),
-  workingDayMode: z.string().optional().default("Monthly"),
-  workingDays: z.coerce.number().int().min(1).max(366).optional().default(31),
-  workingHoursPerDay: z.coerce.number().min(0).max(24).optional().default(8),
-  totalHours: z.coerce.number().min(0).optional().default(248),
-  wageRate: z.coerce.number().min(0).optional().default(0),
-  otRatePercent: z.coerce.number().min(0).optional().default(0),
-  otRatePerHour: z.coerce.number().min(0).optional().default(0),
-  transportAllowance: z.coerce.number().min(0).optional().default(0),
-  medicalAllowance: z.coerce.number().min(0).optional().default(0),
+  basicSalary: z.coerce.number().min(0).optional(),
+  workingDayMode: z.string().optional(),
+  workingDays: z.coerce.number().int().min(1).max(366).optional(),
+  workingHoursPerDay: z.coerce.number().min(0).max(24).optional(),
+  totalHours: z.coerce.number().min(0).optional(),
+  wageRate: z.coerce.number().min(0).optional(),
+  otRatePercent: z.coerce.number().min(0).optional(),
+  otRatePerHour: z.coerce.number().min(0).optional(),
+  transportAllowance: z.coerce.number().min(0).optional(),
+  medicalAllowance: z.coerce.number().min(0).optional(),
 });
 
 export const createAbsentRecordSchema = z.object({

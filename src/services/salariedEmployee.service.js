@@ -13,7 +13,7 @@ const parseDateSafe = (val) => {
 
 export const getSalariedEmployeesService = async (userId, query = {}) => {
   const page = Math.max(1, parseInt(query.page, 10) || 1);
-  const limit = Math.max(1, Math.min(100, parseInt(query.limit, 10) || 20));
+  const limit = Math.max(1, Math.min(1000, parseInt(query.limit, 10) || 20));
   const skip = (page - 1) * limit;
 
   const where = {
@@ -70,7 +70,6 @@ export const getSalariedEmployeesService = async (userId, query = {}) => {
       orderBy: { createdAt: "asc" },
       include: {
         absentRecords: {
-          take: 5,
           orderBy: { createdAt: "desc" },
         },
       },
@@ -155,7 +154,7 @@ export const updateSalaryDetailsService = async (id, userId, data) => {
     where: { id },
     data: {
       basicSalary,
-      workingDayMode: data.workingDayMode || "Monthly",
+      workingDayMode: data.workingDayMode ?? existing.workingDayMode ?? "Monthly",
       workingDays,
       workingHoursPerDay,
       totalHours,
@@ -163,8 +162,14 @@ export const updateSalaryDetailsService = async (id, userId, data) => {
       otRatePercent,
       otRatePerHour:
         data.otRatePerHour !== undefined ? Number(data.otRatePerHour) : otRatePerHour,
-      transportAllowance: Number(data.transportAllowance ?? 0),
-      medicalAllowance: Number(data.medicalAllowance ?? 0),
+      transportAllowance:
+        data.transportAllowance !== undefined
+          ? Number(data.transportAllowance)
+          : Number(existing.transportAllowance ?? 0),
+      medicalAllowance:
+        data.medicalAllowance !== undefined
+          ? Number(data.medicalAllowance)
+          : Number(existing.medicalAllowance ?? 0),
     },
   });
 
@@ -270,47 +275,150 @@ export const deleteAbsentRecordService = async (recordId, employeeId, userId) =>
   return true;
 };
 
-export const bulkUploadAttendanceService = async (userId, records = []) => {
-  let importedCount = 0;
-  const errors = [];
+const FISCAL_MONTH_NAMES = [
+  "april", "may", "june", "july", "august", "september",
+  "october", "november", "december", "january", "february", "march",
+];
 
+const FISCAL_MONTH_DISPLAY = [
+  "April", "May", "June", "July", "August", "September",
+  "October", "November", "December", "January", "February", "March",
+];
+
+/** Resolve fiscal monthIndex (0=April..11=March), normalized monthName, and financialYear. */
+export const resolveFiscalMonth = (rawMonth, rawFinancialYear) => {
+  const cleaned = String(rawMonth || "").trim();
+  const lower = cleaned.toLowerCase();
+  let monthIndex = FISCAL_MONTH_NAMES.findIndex((m) => lower.includes(m) || lower.includes(m.slice(0, 3)));
+  if (monthIndex < 0) {
+    // Handle numeric/date month strings such as "2026-12" or "12/2026"
+    const calMatch = cleaned.match(/\b(0?[1-9]|1[0-2])\b/);
+    if (calMatch) {
+      const calMonth = parseInt(calMatch[1], 10); // 1..12
+      monthIndex = calMonth >= 4 ? calMonth - 4 : calMonth + 8;
+    } else {
+      monthIndex = 0;
+    }
+  }
+
+  let financialYear = String(rawFinancialYear || "").trim();
+  const yearMatch = cleaned.match(/\b(20\d{2})\b/);
+  if (!financialYear && yearMatch) {
+    const yr = parseInt(yearMatch[1], 10);
+    // Fiscal months Jan-Mar (indices 9..11) belong to (yr-1)-yr
+    const startYear = monthIndex >= 9 ? yr - 1 : yr;
+    financialYear = `${startYear}-${startYear + 1}`;
+  }
+  if (!financialYear) {
+    const now = new Date();
+    const startYear = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
+    financialYear = `${startYear}-${startYear + 1}`;
+  }
+
+  const fyStart = parseInt(financialYear.split("-")[0], 10);
+  const resolvedYear = yearMatch
+    ? parseInt(yearMatch[1], 10)
+    : !Number.isNaN(fyStart)
+    ? monthIndex >= 9
+      ? fyStart + 1
+      : fyStart
+    : new Date().getFullYear();
+
+  const monthName = cleaned || `${FISCAL_MONTH_DISPLAY[monthIndex]} ${resolvedYear}`;
+  return { monthIndex, monthName, financialYear };
+};
+
+export const bulkUploadAttendanceService = async (userId, records = [], { upsert = false } = {}) => {
+  const errors = [];
+  const employees = await prisma.employee.findMany({
+    where: { userId },
+    select: { id: true, employeeId: true, fullName: true },
+  });
+
+  const byEmpId = new Map();
+  const byFullName = new Map();
+  for (const emp of employees) {
+    if (emp.employeeId) byEmpId.set(emp.employeeId.trim().toLowerCase(), emp);
+    if (emp.fullName) byFullName.set(emp.fullName.trim().toLowerCase(), emp);
+  }
+
+  const recordsToInsert = [];
+  const recordsToUpsert = [];
   for (let i = 0; i < records.length; i++) {
     const row = records[i];
-    try {
-      const identifier = String(row.employeeId || row.employeeName || "").trim();
-      if (!identifier) continue;
+    const identifier = String(row.employeeId || row.employeeName || "").trim();
+    if (!identifier) continue;
 
-      const employee = await prisma.employee.findFirst({
-        where: {
-          userId,
-          OR: [
-            { employeeId: { equals: identifier, mode: "insensitive" } },
-            { fullName: { equals: identifier, mode: "insensitive" } },
-          ],
-        },
-      });
+    const empIdKey = row.employeeId ? String(row.employeeId).trim().toLowerCase() : "";
+    const empNameKey = row.employeeName ? String(row.employeeName).trim().toLowerCase() : "";
+    // Match strictly by employeeId when supplied; fall back to fullName only when employeeId is empty.
+    const employee = empIdKey
+      ? byEmpId.get(empIdKey)
+      : empNameKey
+      ? byFullName.get(empNameKey)
+      : undefined;
 
-      if (!employee) {
-        errors.push(`Row ${i + 1}: Employee "${identifier}" not found.`);
-        continue;
-      }
-
-      await prisma.employeeAbsentRecord.create({
-        data: {
-          employeeId: employee.id,
-          financialYear: row.financialYear || "2026-2027",
-          monthName: row.monthName || "April 2026",
-          monthIndex: Number(row.monthIndex ?? 0),
-          periodString: row.periodString || null,
-          absentHours: Number(row.absentHours || 0),
-          overtimeHours: Number(row.overtimeHours || 0),
-        },
-      });
-
-      importedCount++;
-    } catch (err) {
-      errors.push(`Row ${i + 1}: ${err.message}`);
+    if (!employee) {
+      errors.push(`Row ${i + 1}: Employee "${identifier}" not found.`);
+      continue;
     }
+
+    const { monthIndex: resolvedIdx, monthName: resolvedMonth, financialYear: resolvedFy } =
+      resolveFiscalMonth(row.monthName, row.financialYear);
+    const monthIndex =
+      row.monthIndex !== undefined && row.monthIndex !== null && row.monthIndex !== ""
+        ? Number(row.monthIndex)
+        : resolvedIdx;
+    const periodVal = String(row.periodString ?? row.period ?? "").trim() || null;
+
+    const entry = {
+      employeeId: employee.id,
+      financialYear: resolvedFy,
+      monthName: resolvedMonth,
+      monthIndex,
+      periodString: periodVal,
+      absentHours: Number(row.absentHours || 0),
+      overtimeHours: Number(row.overtimeHours || 0),
+    };
+    if (upsert) {
+      recordsToUpsert.push(entry);
+    } else {
+      recordsToInsert.push(entry);
+    }
+  }
+
+  if (errors.length > 0) {
+    return { importedCount: 0, errors };
+  }
+
+  let importedCount = 0;
+  if (upsert && recordsToUpsert.length > 0) {
+    for (const rec of recordsToUpsert) {
+      const existingRec = await prisma.employeeAbsentRecord.findFirst({
+        where: {
+          employeeId: rec.employeeId,
+          financialYear: rec.financialYear,
+          monthIndex: rec.monthIndex,
+        },
+        orderBy: { createdAt: "asc" },
+      });
+      if (existingRec) {
+        await prisma.employeeAbsentRecord.update({
+          where: { id: existingRec.id },
+          data: {
+            absentHours: rec.absentHours,
+            overtimeHours: rec.overtimeHours,
+            monthName: rec.monthName,
+          },
+        });
+      } else {
+        await prisma.employeeAbsentRecord.create({ data: rec });
+      }
+      importedCount++;
+    }
+  } else if (recordsToInsert.length > 0) {
+    const res = await prisma.employeeAbsentRecord.createMany({ data: recordsToInsert });
+    importedCount = res.count;
   }
 
   return { importedCount, errors };

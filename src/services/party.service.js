@@ -9,6 +9,7 @@ import {
 } from "../repositories/party.repository.js";
 import prisma from "../config/prisma.js";
 import { saveBase64Media } from "../utils/companyMediaNasPath.js";
+import { parseAndValidateLedgerExcel } from "../utils/ledgerExcelImport.js";
 
 function calculateCompletion(data) {
   const fields = [
@@ -296,4 +297,119 @@ export const bulkImportPartiesService = async (userId, items = [], userDetails =
   }).filter((item) => Boolean(item.partyName));
 
   return await bulkCreatePartiesRepo(processedItems);
+};
+
+export const importPartiesFromExcelService = async (userId, file, userDetails = {}) => {
+  if (!file || !file.buffer) {
+    const err = new Error("No Excel file uploaded.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const validRows = parseAndValidateLedgerExcel(file.buffer);
+  const existingParties = await prisma.party.findMany({
+    where: { userId },
+    select: { id: true, partyName: true, accountCode: true, gstin: true },
+  });
+
+  const byName = new Map();
+  const byCode = new Map();
+  const byGstin = new Map();
+  const indexParty = (p) => {
+    if (p.partyName) byName.set(p.partyName.toLowerCase(), p);
+    if (p.accountCode) byCode.set(p.accountCode.toLowerCase(), p);
+    if (p.gstin) byGstin.set(p.gstin.toUpperCase(), p);
+  };
+  existingParties.forEach(indexParty);
+
+  const createdByName = userDetails.fullName || userDetails.name || null;
+  const toCreate = [];
+  const toUpdate = [];
+
+  for (const row of validRows) {
+    const existing =
+      (row.partyName && byName.get(row.partyName.toLowerCase())) ||
+      (row.accountCode && byCode.get(row.accountCode.toLowerCase())) ||
+      (row.gstin && byGstin.get(row.gstin.toUpperCase()));
+
+    if (existing && existing.id) {
+      const hasShipping = Boolean(
+        row.shippingAddress1 || row.shippingCity || row.shippingState || row.shippingPincode
+      );
+      const updatePayload = {
+        ...row,
+        ...(hasShipping ? { shippingSameAsBilling: false } : {}),
+      };
+      toUpdate.push({ id: existing.id, row: updatePayload });
+    } else if (existing) {
+      const hasShipping = Boolean(
+        row.shippingAddress1 || row.shippingCity || row.shippingState || row.shippingPincode
+      );
+      Object.assign(existing, {
+        ...row,
+        accountCode: row.accountCode || existing.accountCode,
+        alias: row.accountCode || existing.alias,
+        accountHead: row.accountHead || existing.accountHead,
+        balanceType: row.balanceType || existing.balanceType,
+        openingBalance: Number(row.openingBalance) || 0,
+        billDueDays: row.billDueDays !== undefined ? Number(row.billDueDays) : existing.billDueDays,
+        creditLimit: row.creditDebitLimit !== undefined ? Number(row.creditDebitLimit) : existing.creditLimit,
+        creditDebitLimit:
+          row.creditDebitLimit !== undefined ? Number(row.creditDebitLimit) : existing.creditDebitLimit,
+        shippingSameAsBilling: hasShipping ? false : existing.shippingSameAsBilling,
+      });
+      existing.completionPercentage = calculateCompletion(existing);
+    } else {
+      const accountCode = row.accountCode || generateAccountCode(row.partyName);
+      const hasShipping = Boolean(
+        row.shippingAddress1 || row.shippingCity || row.shippingState || row.shippingPincode
+      );
+      const newParty = {
+        ...row,
+        userId,
+        accountCode,
+        alias: row.accountCode || accountCode,
+        accountHead: row.accountHead || "Sundry Debtors",
+        balanceType: row.balanceType || "Credit",
+        openingBalance: Number(row.openingBalance) || 0,
+        billDueDays: Number(row.billDueDays) || 0,
+        creditLimit: Number(row.creditDebitLimit) || 0,
+        creditDebitLimit: Number(row.creditDebitLimit) || 0,
+        shippingSameAsBilling: !hasShipping,
+        isActive: true,
+        createdByName,
+        updatedByName: createdByName,
+      };
+      newParty.completionPercentage = calculateCompletion(newParty);
+      toCreate.push(newParty);
+      indexParty(newParty);
+    }
+  }
+
+  let importedCount = 0;
+  let updatedCount = 0;
+
+  if (toCreate.length > 0) {
+    const res = await prisma.party.createMany({ data: toCreate });
+    importedCount = res.count;
+  }
+
+  for (let i = 0; i < toUpdate.length; i += 10) {
+    const batch = toUpdate.slice(i, i + 10);
+    await Promise.all(batch.map((u) => updatePartyService(u.id, userId, u.row, userDetails)));
+    updatedCount += batch.length;
+  }
+
+  let message = "";
+  if (importedCount > 0 && updatedCount > 0) {
+    message = `Successfully imported ${importedCount} new ledger(s) and updated ${updatedCount} existing ledger(s).`;
+  } else if (importedCount > 0) {
+    message = `Successfully imported ${importedCount} new ledger(s).`;
+  } else if (updatedCount > 0) {
+    message = `Successfully updated ${updatedCount} existing ledger(s).`;
+  } else {
+    message = "No ledger records were processed.";
+  }
+
+  return { importedCount, updatedCount, message };
 };

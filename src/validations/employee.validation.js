@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const createEmployeeSchema = z.object({
+const sharedEmployeeFields = {
   firstName: z.string().trim().min(1, "First Name is required."),
   middleName: z.string().trim().optional().nullable().or(z.literal("")),
   lastName: z.string().trim().min(1, "Last Name is required."),
@@ -17,24 +17,14 @@ export const createEmployeeSchema = z.object({
   branch: z.string().trim().optional().nullable().or(z.literal("")),
   department: z.string().trim().min(1, "Department is required."),
   designation: z.string().trim().min(1, "Designation is required."),
-  salaryType: z.string().trim().optional().nullable().default("Salaried"),
   joiningDate: z.string().trim().optional().nullable().or(z.literal("")),
   workerProcess: z.string().trim().optional().nullable().or(z.literal("")),
-  basicSalary: z
-    .preprocess((val) => {
-      if (val === "" || val === null || val === undefined) return 0;
-      const num = Number(val);
-      return isNaN(num) ? 0 : num;
-    }, z.number().min(0))
-    .optional()
-    .default(0),
 
   // Address
   addressLine1: z.string().trim().optional().nullable().or(z.literal("")),
   addressLine2: z.string().trim().optional().nullable().or(z.literal("")),
   city: z.string().trim().optional().nullable().or(z.literal("")),
   state: z.string().trim().optional().nullable().or(z.literal("")),
-  country: z.string().trim().optional().nullable().default("India"),
   pincode: z.string().trim().optional().nullable().or(z.literal("")),
 
   // Bank
@@ -50,8 +40,30 @@ export const createEmployeeSchema = z.object({
   identityDocUrl: z.string().trim().optional().nullable().or(z.literal("")),
   bankDocUrl: z.string().trim().optional().nullable().or(z.literal("")),
   documents: z.any().optional().nullable(),
+};
 
+const coerceBasicSalary = z.preprocess((val) => {
+  if (val === "" || val === null || val === undefined) return 0;
+  const num = Number(val);
+  return isNaN(num) ? 0 : num;
+}, z.number().min(0));
+
+export const createEmployeeSchema = z.object({
+  ...sharedEmployeeFields,
+  salaryType: z.string().trim().optional().nullable().default("Salaried"),
+  basicSalary: coerceBasicSalary.optional().default(0),
+  country: z.string().trim().optional().nullable().default("India"),
   isActive: z.boolean().optional().default(true),
 });
 
-export const updateEmployeeSchema = createEmployeeSchema.partial();
+// Do NOT apply .default(...) on partial updates, or missing fields overwrite existing DB values (e.g. basicSalary/wageRate).
+export const updateEmployeeSchema = z
+  .object({
+    ...sharedEmployeeFields,
+    fullName: z.string().trim().min(1, "Full Name is required.").optional(),
+    salaryType: z.string().trim().optional().nullable(),
+    basicSalary: coerceBasicSalary.optional(),
+    country: z.string().trim().optional().nullable(),
+    isActive: z.boolean().optional(),
+  })
+  .partial();

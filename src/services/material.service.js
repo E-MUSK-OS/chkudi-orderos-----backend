@@ -241,10 +241,16 @@ export const importMaterialsFromExcelService = async (userId, fileBuffer) => {
     const subCategory = String(row["subcategory"] || row["sub_category"] || "").trim();
     const forUse = String(row["foruse"] || row["for_use"] || row["for"] || "").trim();
     const manufacturingGroup = String(row["manufacturinggroup"] || row["mfggroup"] || "").trim();
-    const unit = String(row["unit"] || "Meters").trim();
+    const sizeList = String(row["sizelist"] || "").trim();
+    const gender = String(row["gender"] || "").trim();
+    const ledgerGroup = String(row["ledgergroup"] || "").trim();
+    const availability = String(row["availability"] || "").trim();
+    const unit = String(row["unit"] || "").trim();
     const hsnCode = String(row["hsncode"] || row["hsn"] || "").trim();
     const brand = String(row["brandname"] || row["brand"] || "").trim();
-    const less = parseFloat(row["less(%)"] || row["less%"] || row["less"] || 0) || 0;
+    const rawLess = row["less(%)"] ?? row["less%"] ?? row["less"];
+    const hasLess = rawLess !== undefined && String(rawLess).trim() !== "" && Number.isFinite(Number(rawLess));
+    const less = hasLess ? Number(rawLess) : undefined;
     const costApplyingMode = String(row["costapplyingmode"] || row["costmode"] || "").trim();
     const issueMode = String(row["issuemode"] || "").trim();
     const consumptionMode = String(row["consumptionmode"] || "").trim();
@@ -267,31 +273,48 @@ export const importMaterialsFromExcelService = async (userId, fileBuffer) => {
       colors = rawColors.split(",").map((c) => c.trim()).filter(Boolean);
     }
 
-    // Parse numbers
-    const width = Number(row["width"]) || 0;
-    const widthRangeFrom = Number(row["widthrangefrom"] || row["widthfrom"]) || 0;
-    const widthRangeTo = Number(row["widthrangeto"] || row["widthto"]) || 0;
-    const gsm = Number(row["gsm"]) || 0;
-    const gsmRangeFrom = Number(row["gsmrangefrom"] || row["gsmfrom"]) || 0;
-    const gsmRangeTo = Number(row["gsmrangeto"] || row["gsmto"]) || 0;
-    const gstRate = row["gstrate"] !== undefined && row["gstrate"] !== "" ? Number(row["gstrate"]) : 5;
-    const materialCost = Number(row["materialcost"] || row["cost"] || row["openingrate"]) || 0;
-    const mrp = String(row["mrp"] ?? "0").trim() || "0";
-    const salesRate = Number(row["salesrate"]) || 0;
-    const openingStock = parseInt(row["openingstock"] || row["stock"], 10) || 0;
-    const reorderLevelStock = parseInt(row["reorderlevelstock"] || row["reorderlevel"], 10) || 0;
+    const optNum = (v) => {
+      if (v === undefined || v === null || String(v).trim() === "") return undefined;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : undefined;
+    };
+    const optInt = (v) => {
+      const n = optNum(v);
+      return n !== undefined ? Math.trunc(n) : undefined;
+    };
+
+    // Parse numbers preserving explicit 0 values and leaving absent fields undefined
+    const width = optNum(row["width"]);
+    const widthRangeFrom = optNum(row["widthrangefrom"] ?? row["widthfrom"]) ?? 0;
+    const widthRangeTo = optNum(row["widthrangeto"] ?? row["widthto"]) ?? 0;
+    const gsm = optNum(row["gsm"]);
+    const gsmRangeFrom = optNum(row["gsmrangefrom"] ?? row["gsmfrom"]) ?? 0;
+    const gsmRangeTo = optNum(row["gsmrangeto"] ?? row["gsmto"]) ?? 0;
+    const gstRate = optNum(row["gstrate"] ?? row["gst"]);
+    const materialCost = optNum(row["materialcost"] ?? row["cost"] ?? row["openingrate"]);
+    const rawMrp = row["mrp"] !== undefined ? String(row["mrp"]).trim() : "";
+    const mrp = rawMrp || undefined;
+    const salesRate = optNum(row["salesrate"]);
+    const dealerRate = optNum(row["dealerrate"]);
+    const retailRate = optNum(row["retailrate"]);
+    const openingStock = optInt(row["openingstock"] ?? row["stock"]);
+    const reorderLevelStock = optInt(row["reorderlevelstock"] ?? row["reorderlevel"]);
+    const minimumStock = optInt(row["minimumstock"] ?? row["minstock"]);
+    const materialPoints = optNum(row["materialpoints"]);
 
     // Parse booleans
     const parseBool = (v) => {
       const s = String(v ?? "").toLowerCase().trim();
-      return ["true", "yes", "1", "y"].includes(s);
+      return ["true", "yes", "1", "y", "active"].includes(s);
     };
 
     const isStockDetailsCompulsory = parseBool(
       row["isstockdetailscompulsory"] || row["detailscompulsory"] || row["stockdetailscompulsory"]
     );
-    const isIssuable = parseBool(row["isissuable"] || row["issuable"] || "true");
-    const isSellable = parseBool(row["issellable"] || row["sellable"] || "true");
+    const isIssuable = parseBool(row["isissuable"] ?? row["issuable"] ?? "true");
+    const isSellable = parseBool(row["issellable"] ?? row["sellable"] ?? "true");
+    const hasActive = "active" in row || "isactive" in row;
+    const hasPaired = "ispaired" in row || "paired" in row;
 
     const description = String(row["description"] || row["desc"] || "").trim();
     const purchaseType = String(row["purchasetype"] || "").trim();
@@ -302,34 +325,47 @@ export const importMaterialsFromExcelService = async (userId, fileBuffer) => {
       const existing = await findMaterialBySkuOrMasterSku(effectiveSku, effectiveMasterSku, userId);
 
       if (existing) {
-        // Update existing material with non-empty incoming values
-        const updatePayload = {
-          ...existing,
-        };
+        // Update only fields provided by the uploaded row without spreading immutable DB columns.
+        const updatePayload = {};
         if (materialName) updatePayload.materialName = materialName;
         if (category) updatePayload.category = category;
-        if (subCategory) updatePayload.subCategory = subCategory;
-        if (forUse) updatePayload.forUse = forUse;
+        if ("subcategory" in row || "sub_category" in row) updatePayload.subCategory = subCategory || null;
+        if ("foruse" in row || "for_use" in row || "for" in row) updatePayload.forUse = forUse || null;
         if (manufacturingGroup) updatePayload.manufacturingGroup = manufacturingGroup;
         if (unit) updatePayload.unit = unit;
+        if ("sizelist" in row) updatePayload.sizeList = sizeList || null;
+        if ("gender" in row) updatePayload.gender = gender || null;
+        if ("ledgergroup" in row) updatePayload.ledgerGroup = ledgerGroup || null;
+        if ("availability" in row) updatePayload.availability = availability || null;
         if (colors.length > 0) updatePayload.colors = colors;
-        if (width > 0) updatePayload.width = width;
-        if (gsm > 0) updatePayload.gsm = gsm;
+        if (width !== undefined) updatePayload.width = width;
+        if (gsm !== undefined) updatePayload.gsm = gsm;
         if (gstRate !== undefined) updatePayload.gstRate = gstRate;
-        if (hsnCode) updatePayload.hsnCode = hsnCode;
-        if (brand) updatePayload.brand = brand;
+        if ("hsncode" in row || "hsn" in row) updatePayload.hsnCode = hsnCode || null;
+        if ("brandname" in row || "brand" in row) updatePayload.brand = brand || null;
+        if (less !== undefined) updatePayload.less = less;
         if (costApplyingMode) updatePayload.costApplyingMode = costApplyingMode;
-        if (materialCost > 0) updatePayload.materialCost = materialCost;
-        if (mrp && mrp !== "0") updatePayload.mrp = mrp;
-        if (salesRate > 0) updatePayload.salesRate = salesRate;
-        if (reorderLevelStock > 0) updatePayload.reorderLevelStock = reorderLevelStock;
-        if (openingStock > 0) updatePayload.openingStock = openingStock;
-        if (rackAddress) updatePayload.rackAddress = rackAddress;
+        if (materialCost !== undefined) updatePayload.materialCost = materialCost;
+        if (mrp !== undefined) updatePayload.mrp = mrp;
+        if (salesRate !== undefined) updatePayload.salesRate = salesRate;
+        if (dealerRate !== undefined) updatePayload.dealerRate = dealerRate;
+        if (retailRate !== undefined) updatePayload.retailRate = retailRate;
+        if (reorderLevelStock !== undefined) updatePayload.reorderLevelStock = reorderLevelStock;
+        if (minimumStock !== undefined) updatePayload.minimumStock = minimumStock;
+        if (openingStock !== undefined) updatePayload.openingStock = openingStock;
+        if (materialPoints !== undefined) updatePayload.materialPoints = materialPoints;
+        if ("rackaddress" in row || "rack" in row) updatePayload.rackAddress = rackAddress || null;
         if (asin) updatePayload.asin = asin;
         if (myntraSku) updatePayload.myntraSku = myntraSku;
         if (fsnCode) updatePayload.fsnCode = fsnCode;
         if (issueMode) updatePayload.issueMode = issueMode;
         if (consumptionMode) updatePayload.consumptionMode = consumptionMode;
+        if (hasActive && String(row["active"] ?? row["isactive"]).trim() !== "") {
+          updatePayload.isActive = parseBool(row["active"] ?? row["isactive"]);
+        }
+        if (hasPaired && String(row["ispaired"] ?? row["paired"]).trim() !== "") {
+          updatePayload.isPaired = parseBool(row["ispaired"] ?? row["paired"]);
+        }
 
         await updateMaterial(existing.id, updatePayload);
         await autoPersistMaterialOptions(userId, updatePayload);
@@ -346,35 +382,44 @@ export const importMaterialsFromExcelService = async (userId, fileBuffer) => {
           forUse: forUse || null,
           manufacturingGroup: manufacturingGroup || "General",
           unit: unit || "Meters",
+          sizeList: sizeList || null,
+          gender: gender || null,
+          ledgerGroup: ledgerGroup || "Material Purchase",
+          availability: availability || "Public",
           colors,
-          width,
+          width: width ?? 0,
           widthRangeFrom,
           widthRangeTo,
-          gsm,
+          gsm: gsm ?? 0,
           gsmRangeFrom,
           gsmRangeTo,
-          gstRate,
+          gstRate: gstRate ?? 5,
           hsnCode: hsnCode || "0000",
           brand: brand || "No Brand",
-          less,
+          less: less ?? 0,
           description: description || null,
           costApplyingMode: costApplyingMode || "FIFO",
-          materialCost,
-          mrp,
-          salesRate,
-          openingStock,
-          reorderLevelStock,
+          materialCost: materialCost ?? 0,
+          mrp: mrp ?? "0",
+          salesRate: salesRate ?? 0,
+          dealerRate: dealerRate ?? 0,
+          retailRate: retailRate ?? 0,
+          openingStock: openingStock ?? 0,
+          reorderLevelStock: reorderLevelStock ?? 0,
+          minimumStock: minimumStock ?? 0,
+          materialPoints: materialPoints ?? 1,
           purchaseType: purchaseType || null,
           isStockDetailsCompulsory,
           issueMode: issueMode || "Direct",
           consumptionMode: consumptionMode || "Standard",
           isIssuable,
           isSellable,
+          isPaired: hasPaired ? parseBool(row["ispaired"] ?? row["paired"]) : false,
           rackAddress: rackAddress || null,
           asin: asin || null,
           myntraSku: myntraSku || null,
           fsnCode: fsnCode || null,
-          isActive: true,
+          isActive: hasActive && String(row["active"] ?? row["isactive"]).trim() !== "" ? parseBool(row["active"] ?? row["isactive"]) : true,
           attributes: [],
         };
 

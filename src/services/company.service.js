@@ -13,6 +13,7 @@ import {
   updateBranchStatusRepo,
 } from "../repositories/company.repository.js";
 import { saveBase64Media } from "../utils/companyMediaNasPath.js";
+import { parseAndValidateCompanyExcel } from "../utils/companyExcelImport.js";
 
 // Standard GST State code mapping
 const GST_STATE_MAP = {
@@ -374,4 +375,183 @@ export const deleteCompanyService = async (id, userId) => {
     throw new Error("Company not found.");
   }
   return await deleteCompanyRepo(id, userId);
+};
+
+export const importCompaniesFromExcelService = async (userId, file) => {
+  if (!file || !file.buffer) {
+    const err = new Error("No Excel file uploaded.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const validRows = parseAndValidateCompanyExcel(file.buffer);
+  const existingCompanies = await prisma.company.findMany({
+    where: { userId },
+    select: {
+      id: true,
+      companyCode: true,
+      gstNumber: true,
+      companyName: true,
+      isBranch: true,
+      panNumber: true,
+      email: true,
+      phone: true,
+      addressLine1: true,
+      city: true,
+      state: true,
+      stateCode: true,
+      pincode: true,
+      bankName: true,
+      accountNumber: true,
+      ifscCode: true,
+    },
+  });
+
+  const byCode = new Map();
+  const byGst = new Map();
+  const byName = new Map();
+  const indexCompany = (c) => {
+    if (c.companyCode && (!c.isBranch || !byCode.has(c.companyCode.toLowerCase()))) {
+      byCode.set(c.companyCode.toLowerCase(), c);
+    }
+    if (c.gstNumber) byGst.set(c.gstNumber.toUpperCase(), c);
+    if (c.companyName && (!c.isBranch || !byName.has(c.companyName.toLowerCase()))) {
+      byName.set(c.companyName.toLowerCase(), c);
+    }
+  };
+  existingCompanies.forEach(indexCompany);
+
+  const toCreate = [];
+  const toUpdate = [];
+
+  for (const row of validRows) {
+    const parsedGst = parseGstDetails(row.gstNumber);
+    const existing =
+      (row.gstNumber && byGst.get(row.gstNumber.toUpperCase())) ||
+      (row.companyCode && byCode.get(row.companyCode.toLowerCase())) ||
+      (row.companyName && byName.get(row.companyName.toLowerCase()));
+
+    if (existing && existing.id) {
+      const gstChanged = row.gstNumber && row.gstNumber !== existing.gstNumber;
+      toUpdate.push({
+        id: existing.id,
+        data: {
+          companyCode: row.companyCode || existing.companyCode,
+          abbreviation: row.companyCode || existing.companyCode,
+          companyName: row.companyName,
+          ownerName: row.ownerName,
+          gstNumber: row.gstNumber,
+          panNumber: row.panNumber ?? (gstChanged ? parsedGst.panNumber : existing.panNumber) ?? parsedGst.panNumber,
+          email: row.email ?? existing.email,
+          phone: row.phone ?? existing.phone,
+          addressLine1: row.addressLine1 ?? existing.addressLine1,
+          billingAddress1: row.addressLine1 ?? existing.addressLine1,
+          city: row.city ?? existing.city,
+          billingCity: row.city ?? existing.city,
+          state: row.state ?? (gstChanged ? parsedGst.state : existing.state) ?? parsedGst.state,
+          billingState: row.state ?? (gstChanged ? parsedGst.state : existing.state) ?? parsedGst.state,
+          stateCode: gstChanged ? parsedGst.stateCode : existing.stateCode || parsedGst.stateCode,
+          pincode: row.pincode ?? existing.pincode,
+          billingPincode: row.pincode ?? existing.pincode,
+          bankName: row.bankName ?? existing.bankName,
+          accountNumber: row.accountNumber ?? existing.accountNumber,
+          ifscCode: row.ifscCode ?? existing.ifscCode,
+        },
+      });
+    } else if (existing) {
+      Object.assign(existing, {
+        companyCode: row.companyCode || existing.companyCode,
+        abbreviation: row.companyCode || existing.companyCode,
+        companyName: row.companyName,
+        ownerName: row.ownerName,
+        gstNumber: row.gstNumber,
+        panNumber: row.panNumber ?? existing.panNumber ?? parsedGst.panNumber,
+        email: row.email ?? existing.email,
+        phone: row.phone ?? existing.phone,
+        legalName: row.companyName,
+        brandName: row.companyName,
+        businessType: parsedGst.businessType || existing.businessType,
+        addressLine1: row.addressLine1 ?? existing.addressLine1,
+        billingAddress1: row.addressLine1 ?? existing.addressLine1,
+        city: row.city ?? existing.city,
+        billingCity: row.city ?? existing.city,
+        state: row.state ?? existing.state ?? parsedGst.state,
+        billingState: row.state ?? existing.state ?? parsedGst.state,
+        stateCode: parsedGst.stateCode || existing.stateCode,
+        pincode: row.pincode ?? existing.pincode,
+        billingPincode: row.pincode ?? existing.pincode,
+        bankName: row.bankName ?? existing.bankName,
+        accountNumber: row.accountNumber ?? existing.accountNumber,
+        ifscCode: row.ifscCode ?? existing.ifscCode,
+      });
+    } else {
+      const generatedCode =
+        row.companyCode ||
+        (row.companyName && row.companyName.length <= 6
+          ? row.companyName.toUpperCase()
+          : parsedGst.panNumber
+          ? parsedGst.panNumber.substring(0, 4)
+          : "COMP");
+      const resolvedState = row.state || parsedGst.state || "Gujarat";
+      const newRec = {
+        userId,
+        companyCode: generatedCode,
+        abbreviation: generatedCode,
+        companyName: row.companyName,
+        ownerName: row.ownerName,
+        gstNumber: row.gstNumber,
+        panNumber: row.panNumber || parsedGst.panNumber,
+        email: row.email,
+        phone: row.phone,
+        legalName: row.companyName,
+        brandName: row.companyName,
+        businessType: parsedGst.businessType || "Individual / Proprietor",
+        addressLine1: row.addressLine1,
+        billingAddress1: row.addressLine1,
+        city: row.city,
+        billingCity: row.city,
+        state: resolvedState,
+        billingState: resolvedState,
+        stateCode: parsedGst.stateCode || "24",
+        pincode: row.pincode,
+        billingPincode: row.pincode,
+        billingContactName: row.ownerName,
+        billingContactNo: row.phone,
+        bankName: row.bankName,
+        accountNumber: row.accountNumber,
+        ifscCode: row.ifscCode,
+        status: "ACTIVE",
+        isDefault: false,
+      };
+      toCreate.push(newRec);
+      indexCompany(newRec);
+    }
+  }
+
+  let importedCount = 0;
+  let updatedCount = 0;
+
+  if (toCreate.length > 0) {
+    const res = await prisma.company.createMany({ data: toCreate });
+    importedCount = res.count;
+  }
+
+  for (let i = 0; i < toUpdate.length; i += 10) {
+    const batch = toUpdate.slice(i, i + 10);
+    await Promise.all(batch.map((u) => updateCompanyRepo(u.id, userId, u.data)));
+    updatedCount += batch.length;
+  }
+
+  let message = "";
+  if (importedCount > 0 && updatedCount > 0) {
+    message = `Successfully imported ${importedCount} new company profile(s) and updated ${updatedCount} existing profile(s).`;
+  } else if (importedCount > 0) {
+    message = `Successfully imported ${importedCount} new company profile(s).`;
+  } else if (updatedCount > 0) {
+    message = `Successfully updated ${updatedCount} existing company profile(s).`;
+  } else {
+    message = "No company records were processed.";
+  }
+
+  return { importedCount, updatedCount, message };
 };

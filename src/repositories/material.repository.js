@@ -260,17 +260,37 @@ export const findMaterialByMasterSku = async (masterSku, userId) => {
 };
 
 export const findMaterialBySkuOrMasterSku = async (sku, masterSku, userId) => {
-  const orConditions = [];
-  if (masterSku) orConditions.push({ masterSku });
-  if (sku) orConditions.push({ sku }, { masterSku: sku });
-  if (orConditions.length === 0) return null;
+  // Prefer exact sku match so multiple SKUs under the same masterSku do not overwrite one another.
+  if (sku) {
+    const byExactSku = await prisma.material.findFirst({
+      where: {
+        userId,
+        sku: { equals: sku, mode: "insensitive" },
+      },
+    });
+    if (byExactSku) return byExactSku;
 
-  return await prisma.material.findFirst({
-    where: {
-      userId,
-      OR: orConditions,
-    },
-  });
+    // Fall back to legacy materials that have no distinct variant sku set.
+    const byLegacyMaster = await prisma.material.findFirst({
+      where: {
+        userId,
+        masterSku: { equals: sku, mode: "insensitive" },
+        OR: [{ sku: null }, { sku: "" }],
+      },
+    });
+    if (byLegacyMaster) return byLegacyMaster;
+  }
+
+  if (masterSku && (!sku || masterSku.toLowerCase() === sku.toLowerCase())) {
+    return await prisma.material.findFirst({
+      where: {
+        userId,
+        masterSku: { equals: masterSku, mode: "insensitive" },
+      },
+    });
+  }
+
+  return null;
 };
 
 // ======================================================

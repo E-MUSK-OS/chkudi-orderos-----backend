@@ -17,6 +17,7 @@ import {
   getDropdownOptionsService,
   saveDropdownOptionService,
 } from "../services/material.service.js";
+import { validateMaterialBlankTemplateExcel } from "../utils/profileExcelImports.js";
 
 // ======================================================
 // Create Material
@@ -167,7 +168,32 @@ export const importMaterialsFromExcel = async (req, res, next) => {
       });
     }
 
+    if (req.body?.strictTemplate === "true" || req.query?.strictTemplate === "true") {
+      validateMaterialBlankTemplateExcel(req.file.buffer);
+    }
+
     const result = await importMaterialsFromExcelService(req.user.id, req.file.buffer);
+
+    if (result.errors && result.errors.length > 0) {
+      const preview = result.errors.slice(0, 5).join(" | ");
+      const suffix =
+        result.errors.length > 5
+          ? ` (and ${result.errors.length - 5} more error(s))`
+          : "";
+      return res.status(400).json({
+        success: false,
+        message: `${preview}${suffix}`,
+        data: result,
+      });
+    }
+
+    if (result.importedCount === 0 && result.updatedCount === 0) {
+      return res.status(400).json({
+        success: false,
+        message: result.message || "No valid material records found in the uploaded file.",
+        data: result,
+      });
+    }
 
     const msg =
       result.updatedCount > 0

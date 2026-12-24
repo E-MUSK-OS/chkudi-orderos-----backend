@@ -5,6 +5,7 @@ import {
   updatePartyService,
   deletePartyService,
   bulkImportPartiesService,
+  importPartiesFromExcelService,
 } from "../services/party.service.js";
 import {
   createPartySchema,
@@ -99,6 +100,22 @@ export const bulkImportParties = async (req, res, next) => {
       success: true,
       message: `Successfully imported ${imported.length} ledgers.`,
       data: imported,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const importPartiesFromExcel = async (req, res, next) => {
+  try {
+    const result = await importPartiesFromExcelService(req.user.id, req.file, req.user);
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+      data: {
+        importedCount: result.importedCount,
+        updatedCount: result.updatedCount,
+      },
     });
   } catch (error) {
     next(error);

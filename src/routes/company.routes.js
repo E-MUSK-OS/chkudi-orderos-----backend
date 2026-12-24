@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { verifyJWT } from "../middleware/auth.middleware.js";
+import excelUpload from "../middleware/excelUpload.middleware.js";
 import {
   getCompanies,
   getCompanyById,
@@ -8,6 +9,7 @@ import {
   updateCompany,
   toggleCompanyStatus,
   deleteCompany,
+  importCompaniesFromExcel,
   createCompanyBranch,
   getBranches,
   getCompanyBranches,
@@ -25,6 +27,7 @@ router.patch("/branches/:id", verifyJWT, updateCompanyBranchStatus);
 router.delete("/branches/:id", verifyJWT, deleteCompanyBranch);
 
 router.post("/draft", verifyJWT, createCompanyDraft);
+router.post("/import-excel", verifyJWT, excelUpload.single("file"), importCompaniesFromExcel);
 router.post("/", verifyJWT, createCompany);
 
 router.get("/:id", verifyJWT, getCompanyById);

@@ -4,6 +4,7 @@ import {
   getEmployeeByIdService,
   updateEmployeeService,
   deleteEmployeeService,
+  importEmployeesFromExcelService,
 } from "../services/employee.service.js";
 import {
   createEmployeeSchema,
@@ -88,3 +89,18 @@ export const deleteEmployee = async (req, res, next) => {
   }
 };
 
+export const importEmployeesFromExcel = async (req, res, next) => {
+  try {
+    const result = await importEmployeesFromExcelService(req.user.id, req.file, req.user);
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+      data: {
+        importedCount: result.importedCount,
+        updatedCount: result.updatedCount,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+};

@@ -75,6 +75,9 @@ import productionTargetRoutes from "./productionTarget.routes.js";
 import stockTransferOrderRoutes from "./stockTransferOrder.routes.js";
 import userHistoryRoutes from "./userHistory.routes.js";
 import materialIssueOrderRoutes from "./materialIssueOrder.routes.js";
+import excelUpload from "../middleware/excelUpload.middleware.js";
+import { verifyJWT } from "../middleware/auth.middleware.js";
+import { validateUpdateExcelHeaders } from "../utils/updateExcelValidator.js";
 import cuttingOrderRoutes from "./cuttingOrder.routes.js";
 import cuttingLayerReturnRoutes from "./cuttingLayerReturn.routes.js";
 import cuttingReturnRoutes from "./cuttingReturn.routes.js";
@@ -213,6 +216,24 @@ router.use("/production-targets", productionTargetRoutes);
 router.use("/stock-transfer-orders", stockTransferOrderRoutes);
 router.use("/user-history", userHistoryRoutes);
 router.use("/material-issue-orders", materialIssueOrderRoutes);
+router.post("/upload-excel/validate-update", verifyJWT, excelUpload.single("file"), (req, res, next) => {
+  try {
+    const profile = String(req.body?.profile || "").trim();
+    const sectionId = String(req.body?.sectionId || "").trim();
+    let selectedFields = [];
+    if (req.body?.selectedFields) {
+      try {
+        selectedFields = JSON.parse(req.body.selectedFields);
+      } catch {
+        selectedFields = [];
+      }
+    }
+    validateUpdateExcelHeaders(req.file?.buffer, { profile, sectionId, selectedFields });
+    return res.status(200).json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
 router.use("/cutting-orders", cuttingOrderRoutes);
 router.use("/cutting-layer-returns", cuttingLayerReturnRoutes);
 router.use("/cutting-returns", cuttingReturnRoutes);

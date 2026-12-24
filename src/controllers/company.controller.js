@@ -10,6 +10,7 @@ import {
   updateCompanyService,
   toggleCompanyStatusService,
   deleteCompanyService,
+  importCompaniesFromExcelService,
 } from "../services/company.service.js";
 import {
   createCompanyDraftSchema,
@@ -115,6 +116,22 @@ export const deleteCompany = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: "Company deleted successfully.",
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const importCompaniesFromExcel = async (req, res, next) => {
+  try {
+    const result = await importCompaniesFromExcelService(req.user.id, req.file);
+    return res.status(200).json({
+      success: true,
+      message: result.message,
+      data: {
+        importedCount: result.importedCount,
+        updatedCount: result.updatedCount,
+      },
     });
   } catch (err) {
     next(err);

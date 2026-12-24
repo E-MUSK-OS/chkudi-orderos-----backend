@@ -15,6 +15,7 @@ import {
   createSalesChallanSchema,
   updateSalesChallanSchema,
 } from "../validations/salesChallan.validation.js";
+import { parseAndValidateSalesChallanExcel } from "../utils/profileExcelImports.js";
 
 export const getNextChallanNo = async (req, res, next) => {
   try {
@@ -173,6 +174,59 @@ export const downloadBlankFormatExcel = async (req, res, next) => {
     );
     return res.send(buffer);
   } catch (error) {
+    next(error);
+  }
+};
+
+export const importSalesChallansFromExcel = async (req, res, next) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: "No Excel file uploaded.",
+      });
+    }
+    const validRows = parseAndValidateSalesChallanExcel(req.file.buffer);
+    const items = validRows.map((row, idx) => {
+      const qty = Math.round(Number(row.quantity ?? 1));
+      const rate = Number(row.rate ?? 0);
+      return {
+        itemNo: idx + 1,
+        sku: row.sku,
+        name: row.name || row.sku,
+        deliveredQty: qty,
+        quantity: qty,
+        rate,
+        amount: qty * rate,
+        dispatchDate: row.dispatchDate,
+        subCn: row.subCn,
+        remarks: row.remarks,
+        printBarcode: true,
+      };
+    });
+
+    const challanNo = await getNextChallanNoService(req.user.id);
+    await createSalesChallanService(req.user.id, {
+      challanNo,
+      partyName: "General Party",
+      challanDate: validRows[0]?.dispatchDate || new Date().toISOString(),
+      challanFor: "Sales",
+      stockOutFrom: "General",
+      items,
+    });
+
+    return res.status(200).json({
+      success: true,
+      message: `Successfully imported sales challan ${challanNo} (${items.length} item(s)).`,
+      data: { challanNo, itemCount: items.length },
+    });
+  } catch (error) {
+    if (error?.statusCode && error.statusCode < 500) {
+      return res.status(error.statusCode).json({
+        success: false,
+        message: error.message,
+      });
+    }
     next(error);
   }
 };

@@ -14,7 +14,7 @@ const productAttributeSchema = z.object({
   attributeValue: z.string().trim().optional(),
 });
 
-export const createProductSchema = z.object({
+const sharedProductFields = {
   productName: z
     .string()
     .trim()
@@ -86,12 +86,6 @@ export const createProductSchema = z.object({
     .optional()
     .nullable(),
 
-  mrp: z
-    .preprocess(
-      (val) => (val === undefined || val === null ? "" : String(val).trim()),
-      z.string({ required_error: "MRP is required." }).min(1, "MRP is required.")
-    ),
-
   mfgMonth: z
     .string()
     .trim()
@@ -111,36 +105,10 @@ export const createProductSchema = z.object({
     .optional()
     .nullable(),
 
-  // General Details (New Fields)
   sku: z.string().trim().max(100).optional().nullable(),
-  unit: z.string().trim().max(50).optional().nullable().default("Pcs"),
   sizeList: z.string().trim().max(500).optional().nullable(),
-  colors: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional()
-    .default([]),
-  marketplace: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : ["All"])))
-    .optional()
-    .default(["All"]),
   gender: z.string().trim().max(50).optional().nullable(),
   referenceParty: z.string().trim().max(100).optional().nullable(),
-
-  // Kardex Details (New Fields)
-  productCost: z.number().min(0).optional().nullable().default(0),
-  dealerRate: z.number().min(0).optional().nullable().default(0),
-  retailRate: z.number().min(0).optional().nullable().default(0),
-  openingStock: z.number().int().min(0).optional().nullable().default(0),
-  reorderLevelStock: z.number().int().min(0).optional().nullable().default(0),
-  minimumStock: z.number().int().min(0).optional().nullable().default(0),
-  productPoints: z.number().min(0).optional().nullable().default(1),
-  isPaired: z.boolean().optional().default(false),
-  availability: z.string().trim().max(50).optional().nullable().default("Public"),
-
-  attributes: z.array(productAttributeSchema).default([]),
-
   warehouseStocks: z
     .array(
       z.object({
@@ -151,33 +119,66 @@ export const createProductSchema = z.object({
       })
     )
     .optional(),
-
   isActive: z.boolean().optional(),
+};
+
+const stringOrArrayProductField = z
+  .array(z.string().trim())
+  .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])));
+
+export const createProductSchema = z.object({
+  ...sharedProductFields,
+  mrp: z
+    .preprocess(
+      (val) => (val === undefined || val === null ? "" : String(val).trim()),
+      z.string({ required_error: "MRP is required." }).min(1, "MRP is required.")
+    ),
+  unit: z.string().trim().max(50).optional().nullable().default("Pcs"),
+  colors: stringOrArrayProductField.optional().default([]),
+  marketplace: z
+    .array(z.string().trim())
+    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : ["All"])))
+    .optional()
+    .default(["All"]),
+  productCost: z.number().min(0).optional().nullable().default(0),
+  dealerRate: z.number().min(0).optional().nullable().default(0),
+  retailRate: z.number().min(0).optional().nullable().default(0),
+  openingStock: z.number().int().min(0).optional().nullable().default(0),
+  reorderLevelStock: z.number().int().min(0).optional().nullable().default(0),
+  minimumStock: z.number().int().min(0).optional().nullable().default(0),
+  productPoints: z.number().min(0).optional().nullable().default(1),
+  isPaired: z.boolean().optional().default(false),
+  availability: z.string().trim().max(50).optional().nullable().default("Public"),
+  attributes: z.array(productAttributeSchema).default([]),
 });
 
 // ======================================================
 // Update Product Validation
 // ======================================================
 
-export const updateProductSchema = createProductSchema.partial().extend({
-  gender: z.string().trim().max(50).optional().nullable(),
-  referenceParty: z.string().trim().max(100).optional().nullable(),
-  sizeList: z.string().trim().max(500).optional().nullable(),
-  colors: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional(),
-  marketplace: z
-    .array(z.string().trim())
-    .or(z.string().transform((val) => (val ? val.split(",").map((s) => s.trim()).filter(Boolean) : [])))
-    .optional(),
-  mrp: z
-    .preprocess(
+// Avoid inheriting create .default(...) values, or partial updates overwrite pricing, stock, and attributes ([] wipes variants).
+export const updateProductSchema = z
+  .object({
+    ...sharedProductFields,
+    unit: z.string().trim().max(50).nullable(),
+    colors: stringOrArrayProductField,
+    marketplace: stringOrArrayProductField,
+    mrp: z.preprocess(
       (val) => (val === undefined || val === null ? undefined : String(val).trim()),
       z.string().min(1, "MRP cannot be empty.").optional()
     ),
-  mfgMonth: z.string().trim().optional().nullable(),
-});
+    productCost: z.number().min(0).nullable(),
+    dealerRate: z.number().min(0).nullable(),
+    retailRate: z.number().min(0).nullable(),
+    openingStock: z.number().int().min(0).nullable(),
+    reorderLevelStock: z.number().int().min(0).nullable(),
+    minimumStock: z.number().int().min(0).nullable(),
+    productPoints: z.number().min(0).nullable(),
+    isPaired: z.boolean(),
+    availability: z.string().trim().max(50).nullable(),
+    attributes: z.array(productAttributeSchema),
+  })
+  .partial();
 
 // ======================================================
 // Update Product Status Validation

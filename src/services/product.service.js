@@ -484,7 +484,7 @@ export const getProductStatsService = async (userId) => {
 import * as xlsx from "xlsx";
 import { readProductProfile, parentFields, prepareCreateRows } from "../utils/productProfileImport.js";
 
-export const importProductsFromExcelService = async (userId, fileBuffer, createProducts = false) => {
+export const importProductsFromExcelService = async (userId, fileBuffer, createProducts = false, { updateOnly = false } = {}) => {
   const serviceStartMs = Date.now();
   if (!fileBuffer) {
     throw new Error("No file uploaded.");
@@ -1087,6 +1087,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
     }
   };
 
+  const isUpdateUpload = Boolean(updateOnly || targetSheetName === "Product_Update");
+
   // --------------------------------------------------------------------------
   // BRANCH A: Variant SKU Sheet (Creates new products/variants or updates existing)
   // --------------------------------------------------------------------------
@@ -1177,7 +1179,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
       ciVariants.forEach(indexVariant);
     }
 
-    const variantUpdate = !createProducts && targetSheetName === "Product_Update" &&
+    const variantUpdate = !createProducts && isUpdateUpload &&
       hasExplicitVariantSkuCol && colIndexMasterSku >= 0;
     let barcodeRows = rows;
     if (variantUpdate) {
@@ -1208,6 +1210,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
     const pendingProductAttrsToCreate = new Map();
     const pendingNewVariantsList = [];
     const newProductKeysNeedingSync = new Set();
+    const newProductWarehouseMap = new Map();
+    const pendingVariantStockUpdates = [];
+    const pendingProductStockUpdates = [];
     const pendingAsinImports = new Map();
     const pendingMyntraImports = new Map();
     const pendingFlipkartImports = new Map();
@@ -1261,19 +1266,19 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
       if (fields.description && fields.description !== (product.description || "")) stagedProduct.data.description = fields.description;
       if (fields.marketplace && fields.marketplace !== (product.marketplace || "")) stagedProduct.data.marketplace = fields.marketplace;
       if (fields.referenceParty && fields.referenceParty !== (product.referenceParty || "")) stagedProduct.data.referenceParty = fields.referenceParty;
-      if (fields.gstRate !== null && fields.gstRate !== product.gstRate) stagedProduct.data.gstRate = fields.gstRate;
-      if (fields.cost > 0 && fields.cost !== product.productCost) stagedProduct.data.productCost = fields.cost;
-      if (fields.dealerRate > 0 && fields.dealerRate !== product.dealerRate) stagedProduct.data.dealerRate = fields.dealerRate;
-      if (fields.retailRate > 0 && fields.retailRate !== product.retailRate) stagedProduct.data.retailRate = fields.retailRate;
-      if (fields.mrp && fields.mrp !== (product.mrp || "")) stagedProduct.data.mrp = fields.mrp;
-      if (fields.openingStock > 0 && fields.openingStock !== product.openingStock) stagedProduct.data.openingStock = fields.openingStock;
-      if (fields.minStock > 0 && fields.minStock !== product.minimumStock) stagedProduct.data.minimumStock = fields.minStock;
-      if (fields.reorderStock > 0 && fields.reorderStock !== product.reorderLevelStock) stagedProduct.data.reorderLevelStock = fields.reorderStock;
+      if (fields.gstRate !== null && fields.gstRate !== undefined && fields.gstRate !== product.gstRate) stagedProduct.data.gstRate = fields.gstRate;
+      if (fields.cost !== null && fields.cost !== undefined && fields.cost !== product.productCost) stagedProduct.data.productCost = fields.cost;
+      if (fields.dealerRate !== null && fields.dealerRate !== undefined && fields.dealerRate !== product.dealerRate) stagedProduct.data.dealerRate = fields.dealerRate;
+      if (fields.retailRate !== null && fields.retailRate !== undefined && fields.retailRate !== product.retailRate) stagedProduct.data.retailRate = fields.retailRate;
+      if (fields.mrp !== null && fields.mrp !== undefined && fields.mrp !== (product.mrp || "")) stagedProduct.data.mrp = fields.mrp;
+      if (fields.openingStock !== null && fields.openingStock !== undefined && fields.openingStock !== product.openingStock) stagedProduct.data.openingStock = fields.openingStock;
+      if (fields.minStock !== null && fields.minStock !== undefined && fields.minStock !== product.minimumStock) stagedProduct.data.minimumStock = fields.minStock;
+      if (fields.reorderStock !== null && fields.reorderStock !== undefined && fields.reorderStock !== product.reorderLevelStock) stagedProduct.data.reorderLevelStock = fields.reorderStock;
       if (fields.rackAddress && fields.rackAddress !== (product.rackAddress || "")) stagedProduct.data.rackAddress = fields.rackAddress;
       if (fields.asin && fields.asin !== (product.asin || "")) stagedProduct.data.asin = fields.asin;
       if (fields.myntraSku && fields.myntraSku !== (product.myntraSku || "")) stagedProduct.data.myntraSku = fields.myntraSku;
       if (fields.fsnCode && fields.fsnCode !== (product.fsnCode || "")) stagedProduct.data.fsnCode = fields.fsnCode;
-      if (fields.productPoints !== null && fields.productPoints !== product.productPoints) stagedProduct.data.productPoints = fields.productPoints;
+      if (fields.productPoints !== null && fields.productPoints !== undefined && fields.productPoints !== product.productPoints) stagedProduct.data.productPoints = fields.productPoints;
       if (typeof fields.isPaired === "boolean" && fields.isPaired !== product.isPaired) stagedProduct.data.isPaired = fields.isPaired;
       if (fields.availability && fields.availability !== (product.availability || "")) stagedProduct.data.availability = fields.availability;
       if (typeof fields.isActive === "boolean" && fields.isActive !== product.isActive) stagedProduct.data.isActive = fields.isActive;
@@ -1320,26 +1325,40 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
         ? rawSize.split(",").map((s) => s.trim()).filter(Boolean)
         : [""];
       const baseVariantSku = variantSku;
+      const optNumCell = (colIdx) => {
+        if (colIdx === -1) return null;
+        const raw = String(row[colIdx] ?? "").trim();
+        if (!raw) return null;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : null;
+      };
+      const optIntCell = (colIdx) => {
+        const n = optNumCell(colIdx);
+        return n !== null ? Math.trunc(n) : null;
+      };
+
       const gender = colIndexGender !== -1 ? String(row[colIndexGender] || "").trim() : "";
       const hsnCode = colIndexHsnCode !== -1 ? String(row[colIndexHsnCode] || "").trim() : "";
       const description = colIndexDescription !== -1 ? String(row[colIndexDescription] || "").trim() : "";
       const marketplace = colIndexMarketplace !== -1 ? String(row[colIndexMarketplace] || "").trim() : "";
       const referenceParty = colIndexReferenceParty !== -1 ? String(row[colIndexReferenceParty] || "").trim() : "";
-      const gstRateRaw = colIndexGstRate !== -1 ? row[colIndexGstRate] : null;
-      const gstRate = gstRateRaw !== null && gstRateRaw !== "" ? parseFloat(gstRateRaw) || null : null;
-      const cost = colIndexCost !== -1 ? parseFloat(row[colIndexCost]) || 0 : 0;
-      const dealerRate = colIndexDealerRate !== -1 ? parseFloat(row[colIndexDealerRate]) || 0 : 0;
-      const retailRate = colIndexRetailRate !== -1 ? parseFloat(row[colIndexRetailRate]) || 0 : 0;
-      const mrp = colIndexMrp !== -1 && row[colIndexMrp] ? String(row[colIndexMrp]).trim() : null;
-      const openingStock = colIndexOpeningStock !== -1 ? parseInt(row[colIndexOpeningStock], 10) || 0 : 0;
-      const openingRate = colIndexOpeningRate !== -1 ? parseFloat(row[colIndexOpeningRate]) || 0 : 0;
-      const reorderStock = colIndexReorderStock !== -1 ? parseInt(row[colIndexReorderStock], 10) || 0 : 0;
-      const minStock = colIndexMinStock !== -1 ? parseInt(row[colIndexMinStock], 10) || 0 : 0;
-      const productPointsRaw = colIndexProductPoints !== -1 ? row[colIndexProductPoints] : null;
-      const productPoints =
-        productPointsRaw !== null && productPointsRaw !== "" && !Number.isNaN(Number(productPointsRaw))
-          ? parseFloat(productPointsRaw)
-          : null;
+      const warehouseNames =
+        colIndexWarehouse !== -1
+          ? String(row[colIndexWarehouse] || "")
+              .split(",")
+              .map((w) => w.trim())
+              .filter(Boolean)
+          : [];
+      const gstRate = optNumCell(colIndexGstRate);
+      const cost = optNumCell(colIndexCost);
+      const dealerRate = optNumCell(colIndexDealerRate);
+      const retailRate = optNumCell(colIndexRetailRate);
+      const mrp = colIndexMrp !== -1 && String(row[colIndexMrp] ?? "").trim() ? String(row[colIndexMrp]).trim() : null;
+      const openingStock = optIntCell(colIndexOpeningStock);
+      const openingRate = optNumCell(colIndexOpeningRate);
+      const reorderStock = optIntCell(colIndexReorderStock);
+      const minStock = optIntCell(colIndexMinStock);
+      const productPoints = optNumCell(colIndexProductPoints);
       const isPairedRaw = colIndexIsPaired !== -1 ? String(row[colIndexIsPaired] || "").trim().toLowerCase() : "";
       const isPaired = isPairedRaw ? ["yes", "true", "1"].includes(isPairedRaw) : null;
       const availability = colIndexAvailability !== -1 ? String(row[colIndexAvailability] || "").trim() : "";
@@ -1397,7 +1416,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
           if (myntraSku && myntraSku !== (existingVariant.myntraSku || "")) variantUpdateData.myntraSku = myntraSku;
           if (fsnCode && fsnCode !== (existingVariant.fsnCode || "")) variantUpdateData.fsnCode = fsnCode;
           if (rackAddress && rackAddress !== (existingVariant.rackAddress || "")) variantUpdateData.rackAddress = rackAddress;
-          if (profile || variantUpdate) {
+          if (profile || variantUpdate || isUpdateUpload) {
             if (isActive !== null && existingVariant.isActive !== isActive) variantUpdateData.isActive = isActive;
           } else if (existingVariant.isActive === false) variantUpdateData.isActive = true;
 
@@ -1586,9 +1605,19 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
             isActive: variantUpdate ? null : isActive,
           });
 
+          if (openingStock !== null) {
+            pendingVariantStockUpdates.push({
+              variantId: existingVariant.id,
+              productId: product.id,
+              openingStock,
+              reorderStock,
+              warehouseNames,
+            });
+          }
           updatedCount++;
         } else if (
-          !hasExplicitVariantSkuCol && !explicitMaster &&
+          !hasExplicitVariantSkuCol &&
+          (!explicitMaster || isUpdateUpload) &&
           (productBySkuMap.has(variantSku.toLowerCase()) ||
             productByMasterMap.has(variantSku.toLowerCase()) ||
             productByMasterMap.has(masterSku.toLowerCase()))
@@ -1634,7 +1663,13 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
           });
           updatedCount++;
           affectedProducts.set(product.id, product);
-          if (colIndexOpeningStock !== -1 && openingStock > 0) {
+          if (openingStock !== null) {
+            pendingProductStockUpdates.push({
+              productId: product.id,
+              openingStock,
+              reorderStock,
+              warehouseNames,
+            });
             productsNeedingInventorySync.add(product.id);
           }
           if (category) uniqueOptionValues.category.add(category);
@@ -1644,6 +1679,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
           if (rackAddress) uniqueOptionValues.rackAddress.add(rackAddress);
           continue;
         } else {
+          if (isUpdateUpload) {
+            throw new Error(`Product or Variant SKU "${variantSku || masterSku}" not found.`);
+          }
           // ==================================================================
           // VARIANT DOES NOT EXIST -> STAGE NEW PRODUCT & VARIANT FOR BULK CREATE
           // ==================================================================
@@ -1670,14 +1708,17 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
               description: description || null,
               marketplace: effectiveMarketplace || "All",
               referenceParty: referenceParty || null,
-              gstRate: gstRate || null,
-              productCost: cost || openingRate || 0,
-              dealerRate: dealerRate || 0,
-              retailRate: retailRate || 0,
+              gstRate: gstRate,
+              productCost: cost ?? openingRate ?? 0,
+              dealerRate: dealerRate ?? 0,
+              retailRate: retailRate ?? 0,
               mrp: mrp || null,
-              openingStock: openingStock || 0,
-              minimumStock: minStock || 0,
-              reorderLevelStock: reorderStock || 0,
+              openingStock: openingStock ?? 0,
+              minimumStock: minStock ?? 0,
+              reorderLevelStock: reorderStock ?? 0,
+              productPoints: productPoints ?? 1,
+              isPaired: isPaired ?? false,
+              availability: availability || "Public",
               rackAddress: rackAddress || null,
               asin: asin || null,
               myntraSku: myntraSku || null,
@@ -1700,6 +1741,13 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
               attributes: [],
             };
             pendingNewProductsMap.set(newKey, { data: newProdData, ref: product });
+            if (warehouseNames.length > 0) {
+              newProductWarehouseMap.set(newKey, {
+                warehouseNames,
+                openingStock: openingStock ?? 0,
+                reorderStock: reorderStock ?? 10,
+              });
+            }
             if (product.masterSku) productByMasterMap.set(product.masterSku.toLowerCase().trim(), product);
             if (product.sku) productBySkuMap.set(product.sku.toLowerCase().trim(), product);
           } else if (product._isNew) {
@@ -1810,7 +1858,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
               fsnCode: fsnCode || null,
               rackAddress: rackAddress || null,
               attrEntries,
-              ...(profile ? { cost, mrp: Number(mrp) || 0, isActive: isActive ?? true } : {}),
+              ...(profile ? { cost: cost ?? 0, mrp: Number(mrp) || 0, isActive: isActive ?? true } : {}),
             });
           }
 
@@ -1849,7 +1897,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
           } else if (product.id) {
             productsNeedingInventorySync.add(product.id);
           }
-        } else if (colIndexOpeningStock !== -1 && openingStock > 0 && openingStock !== product.openingStock) {
+        } else if (colIndexOpeningStock !== -1 && openingStock !== null && openingStock !== product.openingStock) {
           productsNeedingInventorySync.add(product.id);
         }
         if (category) uniqueOptionValues.category.add(category);
@@ -2221,11 +2269,128 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
     await flushNewDropdownOptions(uniqueOptionValues);
     const afterDropdownMs = Date.now();
 
-    if (productsNeedingInventorySync.size > 0) {
-      await syncManyProductsInventoryService(
-        Array.from(productsNeedingInventorySync),
-        userId
-      );
+    if (
+      newProductWarehouseMap.size > 0 ||
+      pendingVariantStockUpdates.length > 0 ||
+      pendingProductStockUpdates.length > 0 ||
+      productsNeedingInventorySync.size > 0
+    ) {
+      const userWarehouses = await prisma.warehouse.findMany({ where: { userId } });
+      const resolveWhIds = (whNames) => {
+        if (!whNames || whNames.length === 0) return [];
+        const matched = [];
+        for (const name of whNames) {
+          const lower = name.toLowerCase();
+          const wh = userWarehouses.find(
+            (w) =>
+              String(w.warehouseName || "").trim().toLowerCase() === lower ||
+              String(w.warehouseCode || "").trim().toLowerCase() === lower ||
+              String(w.id || "").trim().toLowerCase() === lower
+          );
+          if (wh) matched.push(wh.id);
+        }
+        return matched;
+      };
+
+      // Custom warehouse scoping for newly created products specifying Warehouse(s)
+      for (const [newKey, whInfo] of newProductWarehouseMap.entries()) {
+        const entry = pendingNewProductsMap.get(newKey);
+        const prodId = entry?.ref?.id;
+        if (!prodId) continue;
+        const targetWhIds = resolveWhIds(whInfo.warehouseNames);
+        if (targetWhIds.length > 0) {
+          const allocs = targetWhIds.map((warehouseId) => ({
+            warehouseId,
+            openingStock: whInfo.openingStock,
+            reorderLevelStock: whInfo.reorderStock,
+          }));
+          await syncProductInventoryService(prodId, userId, prisma, allocs);
+          productsNeedingInventorySync.delete(prodId);
+        }
+      }
+
+      // Direct ProductInventory updates when Opening Stock / Warehouse updated on existing variants or products
+      const stockTargets = [];
+      for (const pv of pendingVariantStockUpdates) {
+        stockTargets.push({ variantIds: [pv.variantId], openingStock: pv.openingStock, warehouseNames: pv.warehouseNames });
+        productsNeedingInventorySync.delete(pv.productId);
+      }
+      if (pendingProductStockUpdates.length > 0) {
+        const pVariants = await prisma.productVariant.findMany({
+          where: { productId: { in: pendingProductStockUpdates.map((p) => p.productId) } },
+          select: { id: true, productId: true },
+        });
+        const varsByProd = new Map();
+        for (const v of pVariants) {
+          if (!varsByProd.has(v.productId)) varsByProd.set(v.productId, []);
+          varsByProd.get(v.productId).push(v.id);
+        }
+        for (const pp of pendingProductStockUpdates) {
+          const vIds = varsByProd.get(pp.productId) || [];
+          if (vIds.length > 0) {
+            stockTargets.push({ variantIds: vIds, openingStock: pp.openingStock, warehouseNames: pp.warehouseNames });
+            productsNeedingInventorySync.delete(pp.productId);
+          }
+        }
+      }
+      for (const tgt of stockTargets) {
+        const targetWhIds = resolveWhIds(tgt.warehouseNames);
+        if (targetWhIds.length > 0) {
+          for (const vId of tgt.variantIds) {
+            for (const whId of targetWhIds) {
+              const existingInv = await prisma.productInventory.findUnique({
+                where: { productVariantId_warehouseId: { productVariantId: vId, warehouseId: whId } },
+              });
+              if (existingInv) {
+                await prisma.productInventory.update({
+                  where: { id: existingInv.id },
+                  data: { availableStock: tgt.openingStock },
+                });
+                await prisma.$executeRawUnsafe(
+                  `UPDATE "ProductInventory" SET "totalStock" = $1 WHERE "id" = $2`,
+                  tgt.openingStock,
+                  existingInv.id
+                );
+              } else {
+                const createdInv = await prisma.productInventory.create({
+                  data: {
+                    productVariantId: vId,
+                    warehouseId: whId,
+                    userId,
+                    availableStock: tgt.openingStock,
+                    reservedStock: 0,
+                    incomingStock: 0,
+                    damagedStock: 0,
+                    reorderLevel: 10,
+                  },
+                });
+                await prisma.$executeRawUnsafe(
+                  `UPDATE "ProductInventory" SET "totalStock" = $1 WHERE "id" = $2`,
+                  tgt.openingStock,
+                  createdInv.id
+                );
+              }
+            }
+          }
+        } else {
+          await prisma.productInventory.updateMany({
+            where: { userId, productVariantId: { in: tgt.variantIds } },
+            data: { availableStock: tgt.openingStock },
+          });
+          await prisma.$executeRaw`
+            UPDATE "ProductInventory"
+            SET "totalStock" = ${tgt.openingStock}
+            WHERE "userId" = ${userId} AND "productVariantId" = ANY(${tgt.variantIds}::text[])
+          `;
+        }
+      }
+
+      if (productsNeedingInventorySync.size > 0) {
+        await syncManyProductsInventoryService(
+          Array.from(productsNeedingInventorySync),
+          userId
+        );
+      }
     }
     const afterInvSyncMs = Date.now();
 
@@ -2289,6 +2454,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
     if (p.sku) branchBBySkuMap.set(p.sku.toLowerCase().trim(), p);
   }
   const branchBPendingUpdates = new Map();
+  const branchBRackSync = new Map();
   const branchBNewProductsMap = new Map();
   const branchBUniqueOptions = {
     category: new Set(),
@@ -2300,7 +2466,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
 
   const updatedProducts = [];
   const dataStartRow = headerRowIndex + 1;
-  const isProfileUpdate = targetSheetName === "Product_Update" || colIndexBarcode >= 0 ||
+  const isProfileUpdate = isUpdateUpload || colIndexBarcode >= 0 ||
     headerRow.some(cell => String(cell).trim() === "Variant SKU (Reference)");
   const productBarcodes = barcodeUpdates(rows, dataStartRow, colIndexMasterSku, colIndexBarcode,
     branchBByMasterMap, new Set(), "Master SKU");
@@ -2353,6 +2519,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
         null;
 
       if (!existingProduct) {
+        if (isUpdateUpload) {
+          throw new Error(`Product Master SKU "${masterSku}" not found.`);
+        }
         const masterKey = masterSku.toLowerCase();
         if (!branchBNewProductsMap.has(masterKey)) {
           const newProdData = {
@@ -2395,8 +2564,12 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
         if (productNameRaw && String(productNameRaw).trim() !== (existingProduct.productName || "")) {
           updateData.productName = String(productNameRaw).trim();
         }
-        if (rackRaw && String(rackRaw).trim() !== (existingProduct.rackAddress || "")) {
-          updateData.rackAddress = String(rackRaw).trim();
+        const trimmedRack = rackRaw ? String(rackRaw).trim() : "";
+        if (trimmedRack) {
+          branchBRackSync.set(existingProduct.id, trimmedRack);
+        }
+        if (trimmedRack && trimmedRack !== (existingProduct.rackAddress || "")) {
+          updateData.rackAddress = trimmedRack;
           branchBUniqueOptions.rackAddress.add(updateData.rackAddress);
         }
         if (asinRaw && String(asinRaw).trim() !== (existingProduct.asin || "")) updateData.asin = String(asinRaw).trim();
@@ -2475,6 +2648,17 @@ export const importProductsFromExcelService = async (userId, fileBuffer, createP
     flushBulkProductUpdates(branchBPendingUpdates),
     flushNewDropdownOptions(branchBUniqueOptions),
   ]);
+  const rackSyncEntries = Array.from(branchBRackSync.entries());
+  if (rackSyncEntries.length > 0 && typeof prisma.$executeRaw === "function") {
+    const rProdIds = rackSyncEntries.map(([id]) => id);
+    const rAddrs = rackSyncEntries.map(([, addr]) => addr);
+    await prisma.$executeRaw`
+      UPDATE "ProductVariant" AS pv
+      SET "rackAddress" = v.rack_address, "updatedAt" = NOW()
+      FROM unnest(${rProdIds}::text[], ${rAddrs}::text[]) AS v(product_id, rack_address)
+      WHERE pv."productId" = v.product_id AND pv."userId" = ${userId}
+    `;
+  }
   await applyBarcodeUpdates(prisma, userId, productBarcodes, "product");
   console.log(
     `[importProductsFromExcel:BranchB] rows=${rows.length - dataStartRow}, updated=${updatedCount}, imported=${importedCount}, elapsed=${Date.now() - branchBStartMs}ms`

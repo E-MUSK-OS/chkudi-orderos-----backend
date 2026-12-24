@@ -1,5 +1,6 @@
 import express from "express";
 import { verifyJWT } from "../middleware/auth.middleware.js";
+import excelUpload from "../middleware/excelUpload.middleware.js";
 import {
   createSalesChallan,
   getAllSalesChallans,
@@ -12,9 +13,12 @@ import {
   downloadChallansExcel,
   downloadSkuWiseExcel,
   downloadBlankFormatExcel,
+  importSalesChallansFromExcel,
 } from "../controllers/salesChallan.controller.js";
 
 const router = express.Router();
+
+router.post("/import-excel", verifyJWT, excelUpload.single("file"), importSalesChallansFromExcel);
 
 router.get("/next-no", verifyJWT, getNextChallanNo);
 router.get("/search-skus", verifyJWT, searchProductSkus);

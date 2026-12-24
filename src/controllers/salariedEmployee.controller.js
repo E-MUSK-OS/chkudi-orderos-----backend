@@ -7,6 +7,7 @@ import {
   deleteAbsentRecordService,
   bulkUploadAttendanceService,
 } from "../services/salariedEmployee.service.js";
+import { parseAndValidateSalariedExcel } from "../utils/salariedExcelImport.js";
 import {
   updateSalaryDetailsSchema,
   createAbsentRecordSchema,
@@ -121,11 +122,56 @@ export const deleteAbsentRecord = async (req, res, next) => {
 export const uploadAttendance = async (req, res, next) => {
   try {
     const records = Array.isArray(req.body) ? req.body : req.body.records || [];
-    const result = await bulkUploadAttendanceService(req.user.id, records);
+    const upsert = Boolean(req.body && !Array.isArray(req.body) && req.body.upsert);
+    const result = await bulkUploadAttendanceService(req.user.id, records, { upsert });
+    if (result.errors && result.errors.length > 0) {
+      const preview = result.errors.slice(0, 5).join(" | ");
+      const suffix =
+        result.errors.length > 5
+          ? ` (and ${result.errors.length - 5} more error(s))`
+          : "";
+      return res.status(400).json({
+        success: false,
+        message: `${preview}${suffix}`,
+        data: result,
+      });
+    }
 
     return res.status(200).json({
       success: true,
       message: `Uploaded ${result.importedCount} attendance records successfully.`,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const importSalariedAttendanceFromExcel = async (req, res, next) => {
+  try {
+    if (!req.file || !req.file.buffer) {
+      return res.status(400).json({
+        success: false,
+        message: "No Excel file uploaded.",
+      });
+    }
+    const validRows = parseAndValidateSalariedExcel(req.file.buffer);
+    const result = await bulkUploadAttendanceService(req.user.id, validRows);
+    if (result.errors && result.errors.length > 0) {
+      const preview = result.errors.slice(0, 5).join(" | ");
+      const suffix =
+        result.errors.length > 5
+          ? ` (and ${result.errors.length - 5} more error(s))`
+          : "";
+      return res.status(400).json({
+        success: false,
+        message: `${preview}${suffix}`,
+        data: result,
+      });
+    }
+    return res.status(200).json({
+      success: true,
+      message: `Uploaded ${result.importedCount} attendance record(s) successfully.`,
       data: result,
     });
   } catch (error) {
