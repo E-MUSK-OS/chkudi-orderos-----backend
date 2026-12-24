@@ -1287,15 +1287,16 @@ model AmazonMissingOrder {
 }
 
 model MarketingSaasConnection {
-  id         String   @id @default(cuid())
-  userId     String   @unique
-  saasUserId String
-  saasEmail  String
-  saasName   String
-  saasRole   String   @default("USER")
-  saasToken  String
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
+  id               String   @id @default(cuid())
+  userId           String   @unique
+  saasUserId       String
+  saasEmail        String
+  saasName         String
+  saasRole         String   @default("USER")
+  saasToken        String
+  saasRefreshToken String?
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -1314,6 +1315,7 @@ model WhatsAppConnection {
   waBusinessName String?
   waRole         String   @default("USER")
   waToken        String
+  waRefreshToken String?
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

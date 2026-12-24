@@ -10,8 +10,11 @@ import { getIO } from "../socket/socket.js";
 const router = Router();
 
 const COOKIE_NAME = "wa_token";
+const REFRESH_COOKIE_NAME = "wa_refresh_token";
 const COOKIE_PATH = "/api/v1/whatsapp-messaging";
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const REFRESH_COOKIE_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+const inFlightWaRefreshByUser = new Map();
 
 const httpKeepAliveAgent = new http.Agent({ keepAlive: true });
 const httpsKeepAliveAgent = new https.Agent({ keepAlive: true });
@@ -63,7 +66,109 @@ async function getConnectionForUser(userId) {
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
 
-async function upsertConnectionForUser(userId, waUser, waToken) {
+async function getRefreshTokenForUser(userId) {
+  if (!userId) return null;
+  try {
+    const rows = await prisma.$queryRaw`
+      SELECT "waRefreshToken" FROM "WhatsApp_Connections" WHERE "userId" = ${userId} LIMIT 1
+    `;
+    return Array.isArray(rows) && rows[0]?.waRefreshToken
+      ? String(rows[0].waRefreshToken)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveTokensForUser(userId, waToken, waRefreshToken = null) {
+  if (!userId || !waToken) return;
+  const now = new Date();
+  try {
+    await prisma.$executeRaw`
+      UPDATE "WhatsApp_Connections"
+      SET "waToken" = ${String(waToken)},
+          "waRefreshToken" = COALESCE(${waRefreshToken ? String(waRefreshToken) : null}, "waRefreshToken"),
+          "updatedAt" = ${now}
+      WHERE "userId" = ${userId}
+    `;
+  } catch {
+    if (prisma.whatsAppConnection) {
+      await prisma.whatsAppConnection
+        .updateMany({
+          where: { userId },
+          data: { waToken: String(waToken), updatedAt: now },
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+async function refreshWhatsAppToken(orderOsUserId, refreshToken) {
+  const cleanRefresh = String(refreshToken || "").trim();
+  if (!cleanRefresh) return { token: null, refreshToken: null, permanentFailure: false };
+
+  const dedupeKey = orderOsUserId || cleanRefresh;
+  if (inFlightWaRefreshByUser.has(dedupeKey)) {
+    return inFlightWaRefreshByUser.get(dedupeKey);
+  }
+
+  const run = (async () => {
+    try {
+      const targetUrl = `${getTargetBaseUrl()}/auth/refresh-token`;
+      const bodyBuffer = Buffer.from(
+        JSON.stringify({ refreshToken: cleanRefresh }),
+        "utf8"
+      );
+      const refreshRes = await requestWhatsAppApi(
+        "POST",
+        targetUrl,
+        {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        bodyBuffer
+      );
+
+      const nextToken =
+        refreshRes.data?.data?.token || refreshRes.data?.token || null;
+      const nextRefresh =
+        refreshRes.data?.data?.refreshToken ||
+        refreshRes.data?.refreshToken ||
+        cleanRefresh;
+
+      if (refreshRes.ok && nextToken) {
+        if (orderOsUserId) {
+          await saveTokensForUser(orderOsUserId, String(nextToken), String(nextRefresh));
+        }
+        return {
+          token: String(nextToken),
+          refreshToken: String(nextRefresh),
+          permanentFailure: false,
+        };
+      }
+
+      return {
+        token: null,
+        refreshToken: null,
+        permanentFailure: refreshRes.status === 401 || refreshRes.status === 404,
+      };
+    } catch {
+      return { token: null, refreshToken: null, permanentFailure: false };
+    } finally {
+      inFlightWaRefreshByUser.delete(dedupeKey);
+    }
+  })();
+
+  inFlightWaRefreshByUser.set(dedupeKey, run);
+  return run;
+}
+
+async function upsertConnectionForUser(
+  userId,
+  waUser,
+  waToken,
+  waRefreshToken = null
+) {
   if (!userId || !waUser?.id || !waToken) return;
   const now = new Date();
   const waEmail = waUser.email ? String(waUser.email) : null;
@@ -100,6 +205,9 @@ async function upsertConnectionForUser(userId, waUser, waToken) {
         waToken: String(waToken),
       },
     });
+    if (waRefreshToken) {
+      await saveTokensForUser(userId, waToken, waRefreshToken);
+    }
     return;
   }
 
@@ -121,6 +229,9 @@ async function upsertConnectionForUser(userId, waUser, waToken) {
       "waToken" = EXCLUDED."waToken",
       "updatedAt" = EXCLUDED."updatedAt"
   `;
+  if (waRefreshToken) {
+    await saveTokensForUser(userId, waToken, waRefreshToken);
+  }
 }
 
 async function deleteConnectionForUser(userId) {
@@ -287,15 +398,37 @@ async function processThankyouCampaignInBackground({
       "utf8"
     );
 
-    const createSheetRes = await requestWhatsAppApi(
+    let activeToken = waToken;
+    let createSheetRes = await requestWhatsAppApi(
       "POST",
       `${targetBase}/contact-sheets`,
       {
         "content-type": "application/json",
-        authorization: `Bearer ${waToken}`,
+        authorization: `Bearer ${activeToken}`,
       },
       sheetPayload
     );
+
+    if (createSheetRes.status === 401 && orderOsUserId) {
+      const waRefreshToken = await getRefreshTokenForUser(orderOsUserId);
+      if (waRefreshToken) {
+        const refreshed = await refreshWhatsAppToken(orderOsUserId, waRefreshToken);
+        if (refreshed.token) {
+          activeToken = refreshed.token;
+          createSheetRes = await requestWhatsAppApi(
+            "POST",
+            `${targetBase}/contact-sheets`,
+            {
+              "content-type": "application/json",
+              authorization: `Bearer ${activeToken}`,
+            },
+            sheetPayload
+          );
+        }
+      }
+    }
+
+    waToken = activeToken;
 
     if (!createSheetRes.ok || !createSheetRes.data?.data?.id) {
       const errMsg =
@@ -473,6 +606,7 @@ router.post("/auth/logout", async (req, res, next) => {
       await deleteConnectionForUser(orderOsUserId);
     }
     res.clearCookie(COOKIE_NAME, getCookieOptions(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, getCookieOptions(req));
     res.status(200).json({ success: true });
   } catch (err) {
     next(err);
@@ -494,15 +628,20 @@ router.use(async (req, res) => {
   }
 
   let waToken = null;
+  let waRefreshToken = null;
   if (orderOsUserId) {
     try {
       const conn = await getConnectionForUser(orderOsUserId);
       waToken = conn?.waToken || null;
+      waRefreshToken =
+        conn?.waRefreshToken || (await getRefreshTokenForUser(orderOsUserId));
     } catch {
       waToken = null;
+      waRefreshToken = null;
     }
   } else {
     waToken = req.cookies?.[COOKIE_NAME] || null;
+    waRefreshToken = req.cookies?.[REFRESH_COOKIE_NAME] || null;
   }
 
   // If checking /auth/me with no stored token, return 401 immediately without hitting upstream
@@ -545,6 +684,8 @@ router.use(async (req, res) => {
     }
 
     const token = parsedJson?.data?.token || parsedJson?.token;
+    const refreshToken =
+      parsedJson?.data?.refreshToken || parsedJson?.refreshToken || null;
     const user = parsedJson?.data?.user || parsedJson?.user;
 
     if (
@@ -560,7 +701,7 @@ router.use(async (req, res) => {
 
     if (orderOsUserId) {
       try {
-        await upsertConnectionForUser(orderOsUserId, user, token);
+        await upsertConnectionForUser(orderOsUserId, user, token, refreshToken);
       } catch (err) {
         console.error("Failed to save WhatsAppConnection:", err);
       }
@@ -570,6 +711,12 @@ router.use(async (req, res) => {
       ...getCookieOptions(req),
       maxAge: COOKIE_MAX_AGE_MS,
     });
+    if (refreshToken) {
+      res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
+        ...getCookieOptions(req),
+        maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -578,13 +725,49 @@ router.use(async (req, res) => {
     });
   }
 
+  let refreshPermanentFailure = false;
+  const canRetryBody =
+    ["GET", "HEAD", "DELETE"].includes(req.method) || isJson;
+  if (upstreamRes.status === 401 && waRefreshToken && canRetryBody) {
+    const refreshed = await refreshWhatsAppToken(orderOsUserId, waRefreshToken);
+    if (refreshed.token) {
+      headers["authorization"] = `Bearer ${refreshed.token}`;
+      res.cookie(COOKIE_NAME, refreshed.token, {
+        ...getCookieOptions(req),
+        maxAge: COOKIE_MAX_AGE_MS,
+      });
+      if (refreshed.refreshToken) {
+        res.cookie(REFRESH_COOKIE_NAME, refreshed.refreshToken, {
+          ...getCookieOptions(req),
+          maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+        });
+      }
+      try {
+        upstreamRes = await forwardToWhatsApp(
+          req,
+          targetUrl,
+          headers,
+          jsonBodyBuffer
+        );
+      } catch {
+        // Keep original response if retry fails
+      }
+    } else {
+      refreshPermanentFailure = refreshed.permanentFailure;
+    }
+  }
+
   // Normalize /auth/me response to { success: true, data: user }
   if (req.method === "GET" && req.path === "/auth/me") {
-    if (upstreamRes.status === 401 || upstreamRes.status === 404) {
+    if (
+      (upstreamRes.status === 401 || upstreamRes.status === 404) &&
+      (!waRefreshToken || refreshPermanentFailure || upstreamRes.status === 404)
+    ) {
       if (orderOsUserId) {
         await deleteConnectionForUser(orderOsUserId).catch(() => {});
       }
       res.clearCookie(COOKIE_NAME, getCookieOptions(req));
+      res.clearCookie(REFRESH_COOKIE_NAME, getCookieOptions(req));
     } else if (upstreamRes.status >= 200 && upstreamRes.status < 300) {
       let parsedJson = null;
       try {

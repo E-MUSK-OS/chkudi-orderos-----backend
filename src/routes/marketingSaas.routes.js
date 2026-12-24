@@ -8,8 +8,11 @@ import { verifyAccessToken } from "../utils/jwt.js";
 const router = Router();
 
 const COOKIE_NAME = "msa_token";
+const REFRESH_COOKIE_NAME = "msa_refresh_token";
 const COOKIE_PATH = "/api/v1/marketing-saas";
 const COOKIE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const REFRESH_COOKIE_MAX_AGE_MS = 365 * 24 * 60 * 60 * 1000;
+const inFlightRefreshByUser = new Map();
 
 function getTargetBaseUrl() {
   return (
@@ -58,7 +61,113 @@ async function getConnectionForUser(userId) {
   return Array.isArray(rows) && rows.length > 0 ? rows[0] : null;
 }
 
-async function upsertConnectionForUser(userId, saasUser, saasToken) {
+async function getRefreshTokenForUser(userId) {
+  if (!userId) return null;
+  try {
+    const rows = await prisma.$queryRaw`
+      SELECT "saasRefreshToken" FROM "Marketing_Saas_Connections" WHERE "userId" = ${userId} LIMIT 1
+    `;
+    return Array.isArray(rows) && rows[0]?.saasRefreshToken
+      ? String(rows[0].saasRefreshToken)
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+async function saveTokensForUser(userId, saasToken, saasRefreshToken = null) {
+  if (!userId || !saasToken) return;
+  const now = new Date();
+  try {
+    await prisma.$executeRaw`
+      UPDATE "Marketing_Saas_Connections"
+      SET "saasToken" = ${String(saasToken)},
+          "saasRefreshToken" = COALESCE(${saasRefreshToken ? String(saasRefreshToken) : null}, "saasRefreshToken"),
+          "updatedAt" = ${now}
+      WHERE "userId" = ${userId}
+    `;
+  } catch {
+    if (prisma.marketingSaasConnection) {
+      await prisma.marketingSaasConnection
+        .updateMany({
+          where: { userId },
+          data: { saasToken: String(saasToken), updatedAt: now },
+        })
+        .catch(() => {});
+    }
+  }
+}
+
+async function refreshMarketingSaasToken(orderOsUserId, refreshToken) {
+  const cleanRefresh = String(refreshToken || "").trim();
+  if (!cleanRefresh) return { token: null, refreshToken: null, permanentFailure: false };
+
+  const dedupeKey = orderOsUserId || cleanRefresh;
+  if (inFlightRefreshByUser.has(dedupeKey)) {
+    return inFlightRefreshByUser.get(dedupeKey);
+  }
+
+  const run = (async () => {
+    try {
+      const targetUrl = `${getTargetBaseUrl()}/auth/refresh-token`;
+      const bodyBuffer = Buffer.from(
+        JSON.stringify({ refreshToken: cleanRefresh }),
+        "utf8"
+      );
+      const refreshRes = await forwardToMarketingSaas(
+        { method: "POST" },
+        targetUrl,
+        {
+          accept: "application/json",
+          "content-type": "application/json",
+        },
+        bodyBuffer
+      );
+
+      let parsed = null;
+      try {
+        parsed = JSON.parse(refreshRes.body.toString("utf8"));
+      } catch {
+        parsed = null;
+      }
+
+      if (refreshRes.status >= 200 && refreshRes.status < 300 && parsed?.data?.token) {
+        const nextToken = String(parsed.data.token);
+        const nextRefresh = parsed.data.refreshToken
+          ? String(parsed.data.refreshToken)
+          : cleanRefresh;
+        if (orderOsUserId) {
+          await saveTokensForUser(orderOsUserId, nextToken, nextRefresh);
+        }
+        return {
+          token: nextToken,
+          refreshToken: nextRefresh,
+          permanentFailure: false,
+        };
+      }
+
+      return {
+        token: null,
+        refreshToken: null,
+        permanentFailure: refreshRes.status === 401 || refreshRes.status === 404,
+      };
+    } catch {
+      return { token: null, refreshToken: null, permanentFailure: false };
+    } finally {
+      inFlightRefreshByUser.delete(dedupeKey);
+    }
+  })();
+
+  inFlightRefreshByUser.set(dedupeKey, run);
+  return run;
+}
+
+async function upsertConnectionForUser(
+  userId,
+  saasUser,
+  saasToken,
+  saasRefreshToken = null
+) {
   if (!userId || !saasUser?.id || !saasToken) return;
   const now = new Date();
   if (prisma.marketingSaasConnection) {
@@ -82,6 +191,9 @@ async function upsertConnectionForUser(userId, saasUser, saasToken) {
         saasToken: String(saasToken),
       },
     });
+    if (saasRefreshToken) {
+      await saveTokensForUser(userId, saasToken, saasRefreshToken);
+    }
     return;
   }
 
@@ -100,6 +212,9 @@ async function upsertConnectionForUser(userId, saasUser, saasToken) {
       "saasToken" = EXCLUDED."saasToken",
       "updatedAt" = EXCLUDED."updatedAt"
   `;
+  if (saasRefreshToken) {
+    await saveTokensForUser(userId, saasToken, saasRefreshToken);
+  }
 }
 
 async function deleteConnectionForUser(userId) {
@@ -163,6 +278,7 @@ router.post("/auth/logout", async (req, res, next) => {
       await deleteConnectionForUser(orderOsUserId);
     }
     res.clearCookie(COOKIE_NAME, getCookieOptions(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, getCookieOptions(req));
     res.status(200).json({ success: true });
   } catch (err) {
     next(err);
@@ -184,15 +300,20 @@ router.use(async (req, res) => {
   }
 
   let msaToken = null;
+  let msaRefreshToken = null;
   if (orderOsUserId) {
     try {
       const conn = await getConnectionForUser(orderOsUserId);
       msaToken = conn?.saasToken || null;
+      msaRefreshToken =
+        conn?.saasRefreshToken || (await getRefreshTokenForUser(orderOsUserId));
     } catch {
       msaToken = null;
+      msaRefreshToken = null;
     }
   } else {
     msaToken = req.cookies?.[COOKIE_NAME] || null;
+    msaRefreshToken = req.cookies?.[REFRESH_COOKIE_NAME] || null;
   }
 
   if (msaToken) {
@@ -244,7 +365,8 @@ router.use(async (req, res) => {
         await upsertConnectionForUser(
           orderOsUserId,
           parsedJson.data.user,
-          parsedJson.data.token
+          parsedJson.data.token,
+          parsedJson.data.refreshToken || null
         );
       } catch (err) {
         console.error("Failed to save MarketingSaasConnection:", err);
@@ -255,6 +377,12 @@ router.use(async (req, res) => {
       ...getCookieOptions(req),
       maxAge: COOKIE_MAX_AGE_MS,
     });
+    if (parsedJson.data.refreshToken) {
+      res.cookie(REFRESH_COOKIE_NAME, parsedJson.data.refreshToken, {
+        ...getCookieOptions(req),
+        maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+      });
+    }
 
     return res.status(200).json({
       success: true,
@@ -263,14 +391,51 @@ router.use(async (req, res) => {
     });
   }
 
+  let refreshPermanentFailure = false;
+  const canRetryBody =
+    ["GET", "HEAD", "DELETE"].includes(req.method) || isJson;
+  if (upstreamRes.status === 401 && msaRefreshToken && canRetryBody) {
+    const refreshed = await refreshMarketingSaasToken(
+      orderOsUserId,
+      msaRefreshToken
+    );
+    if (refreshed.token) {
+      headers["authorization"] = `Bearer ${refreshed.token}`;
+      res.cookie(COOKIE_NAME, refreshed.token, {
+        ...getCookieOptions(req),
+        maxAge: COOKIE_MAX_AGE_MS,
+      });
+      if (refreshed.refreshToken) {
+        res.cookie(REFRESH_COOKIE_NAME, refreshed.refreshToken, {
+          ...getCookieOptions(req),
+          maxAge: REFRESH_COOKIE_MAX_AGE_MS,
+        });
+      }
+      try {
+        upstreamRes = await forwardToMarketingSaas(
+          req,
+          targetUrl,
+          headers,
+          jsonBodyBuffer
+        );
+      } catch {
+        // Keep original response if retry fails
+      }
+    } else {
+      refreshPermanentFailure = refreshed.permanentFailure;
+    }
+  }
+
   if (
     req.path === "/auth/me" &&
-    (upstreamRes.status === 401 || upstreamRes.status === 404)
+    (upstreamRes.status === 401 || upstreamRes.status === 404) &&
+    (!msaRefreshToken || refreshPermanentFailure || upstreamRes.status === 404)
   ) {
     if (orderOsUserId) {
       await deleteConnectionForUser(orderOsUserId).catch(() => {});
     }
     res.clearCookie(COOKIE_NAME, getCookieOptions(req));
+    res.clearCookie(REFRESH_COOKIE_NAME, getCookieOptions(req));
   }
 
   res.setHeader("content-type", upstreamRes.contentType);
@@ -295,16 +460,38 @@ export async function deleteMarketingSaasBatchOrders(userId, orderIds, fallbackP
     "utf8"
   );
 
-  const upstreamRes = await forwardToMarketingSaas(
+  let activeToken = connection.saasToken;
+  let upstreamRes = await forwardToMarketingSaas(
     { method: "POST" },
     targetUrl,
     {
       accept: "application/json",
       "content-type": "application/json",
-      authorization: `Bearer ${connection.saasToken}`,
+      authorization: `Bearer ${activeToken}`,
     },
     jsonBodyBuffer
   );
+
+  if (upstreamRes.status === 401) {
+    const msaRefreshToken =
+      connection.saasRefreshToken || (await getRefreshTokenForUser(userId));
+    if (msaRefreshToken) {
+      const refreshed = await refreshMarketingSaasToken(userId, msaRefreshToken);
+      if (refreshed.token) {
+        activeToken = refreshed.token;
+        upstreamRes = await forwardToMarketingSaas(
+          { method: "POST" },
+          targetUrl,
+          {
+            accept: "application/json",
+            "content-type": "application/json",
+            authorization: `Bearer ${activeToken}`,
+          },
+          jsonBodyBuffer
+        );
+      }
+    }
+  }
 
   let parsed = null;
   try {

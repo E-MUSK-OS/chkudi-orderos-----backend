@@ -78,24 +78,6 @@ function extractOrderFields(payload) {
     ""
   ).trim();
 
-  const packetId =
-    String(
-      root.packetId ||
-      root.packet_id ||
-      root.sellerPacketId ||
-      root.packets?.[0]?.packetId ||
-      ""
-    ).trim() || null;
-
-  const trackingNumber =
-    String(
-      root.trackingNumber ||
-      root.tracking_number ||
-      root.awb ||
-      root.packets?.[0]?.trackingNumber ||
-      ""
-    ).trim() || null;
-
   const lines = Array.isArray(root.orderLineEntries)
     ? root.orderLineEntries
     : Array.isArray(root.orderLines)
@@ -103,6 +85,37 @@ function extractOrderFields(payload) {
       : Array.isArray(root.items)
         ? root.items
         : [];
+
+  const lineWithPacket = lines.find((l) => l?.packetId || l?.packet_id);
+  const packetId =
+    String(
+      root.packetId ||
+      root.packet_id ||
+      root.sellerPacketId ||
+      root.packetDetails?.packetId ||
+      root.packets?.[0]?.packetId ||
+      root.packets?.[0]?.packet_id ||
+      lineWithPacket?.packetId ||
+      lineWithPacket?.packet_id ||
+      ""
+    ).trim() || null;
+
+  const lineWithTracking = lines.find(
+    (l) => l?.trackingNumber || l?.tracking_number || l?.awb
+  );
+  const trackingNumber =
+    String(
+      root.trackingNumber ||
+      root.tracking_number ||
+      root.awb ||
+      root.packetDetails?.trackingNumber ||
+      root.packets?.[0]?.trackingNumber ||
+      root.packets?.[0]?.tracking_number ||
+      lineWithTracking?.trackingNumber ||
+      lineWithTracking?.tracking_number ||
+      lineWithTracking?.awb ||
+      ""
+    ).trim() || null;
 
   const warehouse =
     String(
@@ -238,8 +251,9 @@ async function callMyntraPartnerApi(
   return json ?? { raw: text };
 }
 
-async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
+async function callMyntraPartnerApiRaw(connCtx, method, endpointPath, body = undefined) {
   const buildHeaders = (token) => ({
+    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     access_token: token,
     "x-partner-store": "MYNTRA",
     ...(connCtx.mockingPartnerName
@@ -252,10 +266,11 @@ async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
   let buffer = null;
   let contentType = "application/octet-stream";
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 3; attempt++) {
     res = await fetch(url, {
       method,
       headers: buildHeaders(connCtx.accessToken),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
 
     if ((res.status === 401 || res.status === 477) && connCtx.refreshToken) {
@@ -264,6 +279,7 @@ async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
       res = await fetch(url, {
         method,
         headers: buildHeaders(newToken),
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       });
     }
 
@@ -271,16 +287,27 @@ async function callMyntraPartnerApiRaw(connCtx, method, endpointPath) {
     const arrayBuffer = await res.arrayBuffer();
     buffer = Buffer.from(arrayBuffer);
 
-    if (res.ok) break;
-    const errText = buffer.toString("utf8").slice(0, 200);
+    const isPdfBytes = buffer.indexOf("%PDF-") >= 0;
+    const errText = isPdfBytes ? "" : buffer.toString("utf8").slice(0, 200);
+    const isJsonError =
+      !isPdfBytes &&
+      /"statusType"\s*:\s*"ERROR"|Error while processing request|Invalid Packet Id/i.test(
+        errText
+      );
+
+    if (res.ok && !isJsonError) break;
     const isTransientDocErr =
       res.status >= 500 ||
+      isJsonError ||
       /Error while processing request|Invalid Packet Id/i.test(errText);
-    if (attempt === 0 && isTransientDocErr) {
-      await new Promise((r) => setTimeout(r, 250));
+    if (attempt < 2 && isTransientDocErr) {
+      await new Promise((r) => setTimeout(r, 350));
       continue;
     }
-    throw new Error(`Myntra document error (${res.status}): ${errText}`);
+    if (!res.ok) {
+      throw new Error(`Myntra document error (${res.status}): ${errText}`);
+    }
+    break;
   }
 
   const pdfStart = buffer.indexOf("%PDF-");
@@ -1154,7 +1181,7 @@ export const getMyntraPacketDocumentService = async (
     docType === "shippingLabel"
       ? `/partner/v4/packet/${encodeURIComponent(packetId)}/shippingLabel`
       : `/partner/v4/packet/${encodeURIComponent(packetId)}/getDocument?type=invoice`;
-  return callMyntraPartnerApi(connCtx, "GET", path);
+  return callMyntraPartnerApiRaw(connCtx, "GET", path);
 };
 
 export const cancelMyntraOrderItemsService = async (
@@ -1440,6 +1467,8 @@ export const updateMyntraOrdersStatusService = async (
     return { updatedCount: 0, status: cleanStatus };
   }
 
+  const transitResolvedMap = new Map();
+
   if (cleanStatus === "TRANSIT") {
     const connCtx = await getValidMyntraConnection(userId);
     const shippedTrackingNumbers = new Set();
@@ -1450,14 +1479,14 @@ export const updateMyntraOrdersStatusService = async (
       let packetId =
         String(packetByOrderId?.[sellerOrderId] || "").trim() || null;
 
-      if (!trackingNumber) {
+      if (!trackingNumber || !packetId) {
         const fresh = await callMyntraPartnerApi(
           connCtx,
           "GET",
           `/partner/v4/order/${encodeURIComponent(sellerOrderId)}`
         ).catch(() => null);
         const extracted = fresh ? extractOrderFields(fresh) : {};
-        trackingNumber = extracted.trackingNumber || null;
+        trackingNumber = trackingNumber || extracted.trackingNumber || null;
         packetId = packetId || extracted.packetId || null;
       }
 
@@ -1478,6 +1507,11 @@ export const updateMyntraOrdersStatusService = async (
         err.statusCode = 400;
         throw err;
       }
+
+      transitResolvedMap.set(sellerOrderId, {
+        ...(packetId ? { packetId } : {}),
+        ...(trackingNumber ? { trackingNumber } : {}),
+      });
 
       if (shippedTrackingNumbers.has(trackingNumber)) {
         continue;
@@ -1569,6 +1603,17 @@ export const updateMyntraOrdersStatusService = async (
       picklistAssignments,
       await assignPicklistIdsForOrders(userId, cleanIds)
     );
+  } else if (cleanStatus === "TRANSIT") {
+    for (const sellerOrderId of cleanIds) {
+      const resolved = transitResolvedMap.get(sellerOrderId) || {};
+      await prisma.myntraOrder.updateMany({
+        where: { userId, sellerOrderId },
+        data: {
+          status: resolvedStatus,
+          ...resolved,
+        },
+      });
+    }
   } else {
     await prisma.myntraOrder.updateMany({
       where: { userId, sellerOrderId: { in: cleanIds } },
@@ -2492,7 +2537,7 @@ export const downloadMyntraCreditNoteService = async (
   { payload = {}, marketplaceAccountId = null }
 ) => {
   const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
-  return callMyntraPartnerApi(
+  return callMyntraPartnerApiRaw(
     connCtx,
     "POST",
     "/partner/v4/returns/creditNote/download",
@@ -2506,13 +2551,25 @@ export const searchMyntraReturnReconService = async (
 ) => {
   const body = payload && typeof payload === "object" ? { ...payload } : {};
   const returnId = String(body.id || body.returnId || "").trim();
-  if (!returnId) {
-    const err = new Error("Return ID (id) is required to fetch return details from Myntra.");
-    err.statusCode = 400;
-    throw err;
-  }
   delete body.returnId;
-  body.id = returnId;
+  if (returnId) {
+    body.id = returnId;
+  } else {
+    const hasSearchFilter = Boolean(
+      body.startDate ||
+        body.endDate ||
+        (Array.isArray(body.destinationWarehouseIds) &&
+          body.destinationWarehouseIds.length > 0) ||
+        body.returnType
+    );
+    if (!hasSearchFilter) {
+      const err = new Error(
+        "Provide Return ID (id) or return search filters (startDate/endDate/destinationWarehouseIds/returnType)."
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+  }
 
   const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
   let res = null;
