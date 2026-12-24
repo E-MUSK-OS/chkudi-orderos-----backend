@@ -1,4 +1,5 @@
 import prisma from "../config/prisma.js";
+import { colorRename } from "../utils/colorRename.js";
 import {
   DEFAULT_PRODUCT_CATEGORIES,
   RETIRED_DEFAULT_PRODUCT_CATEGORIES,
@@ -1502,7 +1503,13 @@ export const updateOptionService = async (userId, id, { field, value, label, isA
   const effectiveOldValue = cleanOldValue || existing?.value || "";
 
   // 1. Cascade update to existing records if value or label changed
-  if (effectiveOldValue && cleanValue && effectiveOldValue !== cleanValue) {
+  if (normField === "color") {
+    for (const [from, to] of colorRename(
+      effectiveOldValue, cleanOldLabel || existing?.label, cleanValue, cleanLabel
+    )) {
+      await cascadeUpdateRecords(userId, normField, from, to);
+    }
+  } else if (effectiveOldValue && cleanValue && effectiveOldValue !== cleanValue) {
     await cascadeUpdateRecords(userId, normField, effectiveOldValue, cleanValue);
   } else if (cleanOldLabel && cleanLabel && cleanOldLabel !== cleanLabel) {
     await cascadeUpdateRecords(userId, normField, cleanOldLabel, cleanLabel);

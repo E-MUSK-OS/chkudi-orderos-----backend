@@ -268,6 +268,7 @@ export const importProductsFromExcel = async (req, res, next) => {
     const result = await importProductsFromExcelService(
       req.user.id,
       req.file.buffer,
+      req.body?.mode === "create",
     );
 
     return res.status(200).json({

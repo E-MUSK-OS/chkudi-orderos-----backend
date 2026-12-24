@@ -8,7 +8,6 @@ import {
   getProductById,
   updateProduct,
   deleteProduct,
-  findProductByName,
   findProductByAsin,
   findProductByMasterSku,
   updateProductStatus,
@@ -19,6 +18,7 @@ import {
 } from "../repositories/product.repository.js";
 import { updateVariantsStatusByProduct } from "../repositories/productVariant.repository.js";
 import { upsertAsinImport } from "../repositories/asinImport.repository.js";
+import { applyBarcodeUpdates, barcodeUpdates } from "./productBarcodeImport.js";
 import prisma from "../config/prisma.js";
 import { syncProductInventoryService, syncManyProductsInventoryService } from "./inventory.service.js";
 import { getAllMasterDropdownOptionsService, normalizeFieldKey, ensureFieldDefaultsInDb, getDeletedDefaultsMap } from "./settingMasters.service.js";
@@ -482,8 +482,9 @@ export const getProductStatsService = async (userId) => {
 // ======================================================
 
 import * as xlsx from "xlsx";
+import { readProductProfile, parentFields, prepareCreateRows } from "../utils/productProfileImport.js";
 
-export const importProductsFromExcelService = async (userId, fileBuffer) => {
+export const importProductsFromExcelService = async (userId, fileBuffer, createProducts = false) => {
   const serviceStartMs = Date.now();
   if (!fileBuffer) {
     throw new Error("No file uploaded.");
@@ -491,12 +492,14 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
   // Use xlsx to safely read the file buffer
   const workbook = xlsx.read(fileBuffer, { type: "buffer" });
+  const profile = readProductProfile(workbook);
   let worksheet = null;
   let targetSheetName = "";
 
   // Look for a sheet that actually has content (skip empty instruction sheets if any)
-  let rows = null;
-  for (const name of workbook.SheetNames) {
+  let rows = profile?.rows ?? null;
+  if (profile) worksheet = workbook.Sheets.Products;
+  for (const name of profile ? [] : workbook.SheetNames) {
     const ws = workbook.Sheets[name];
     if (ws && ws["!ref"]) {
       const parsed = xlsx.utils.sheet_to_json(ws, { header: 1, defval: "", blankrows: false });
@@ -532,6 +535,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   for (let r = 0; r < Math.min(rows.length, 10); r++) {
     const candidateRow = rows[r];
     if (!Array.isArray(candidateRow) || candidateRow.length === 0) continue;
+    if (r === 0 && /^master sku$/i.test(String(candidateRow[0]).trim())) break;
 
     let score = 0;
     candidateRow.forEach((cellVal) => {
@@ -584,6 +588,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
   let colIndexMinStock = -1;
   let colIndexProductPoints = -1;
   let colIndexIsPaired = -1;
+  let colIndexBarcode = -1;
   let colIndexAvailability = -1;
   let colIndexCostMode = -1;
   let colIndexRack = -1;
@@ -608,6 +613,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       colIndexProductSku = idx;
     }
 
+    // A product summary may list several SKUs in a single read-only cell.
+    if (clean === "variantskureference") return;
     // Variant SKU column match
     if (
       clean === "variantsku" ||
@@ -747,6 +754,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       colIndexProductPoints = idx;
     }
 
+    if (clean === "generatebarcode") {
+      colIndexBarcode = idx;
+      return;
+    }
     // Is Paired
     if (clean === "ispaired" || clean === "paired") {
       colIndexIsPaired = idx;
@@ -799,6 +810,28 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     }
   });
 
+  if (createProducts && !profile) {
+    const channels = [colIndexAsin, colIndexMyntraSku, colIndexFsnCode];
+    const candidates = new Set();
+    for (const row of rows.slice(headerRowIndex + 1)) {
+      if (!channels.some(i => row[i])) continue;
+      for (const index of [colIndexVariantSku, ...channels]) {
+        if (row[index]) candidates.add(String(row[index]).trim());
+      }
+    }
+    const saved = candidates.size ? await prisma.productVariant.findMany({
+      where: { product: { userId }, variantSku: { in: [...candidates], mode: "insensitive" } },
+      select: { variantSku: true, asin: true, myntraSku: true, fsnCode: true, product: { select: { masterSku: true } } },
+    }) : [];
+    const indexes = prepareCreateRows(rows, headerRowIndex, {
+      master: colIndexMasterSku, variant: colIndexVariantSku,
+      channels,
+    }, saved);
+    colIndexMasterSku = indexes.master;
+    colIndexVariantSku = indexes.variant;
+    hasExplicitVariantSkuCol = true;
+  }
+
   // Track standard indices so standard columns don't pollute dynamic attributes
   const standardIndices = new Set([
     colIndexVariantSku,
@@ -829,6 +862,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     colIndexMinStock,
     colIndexProductPoints,
     colIndexIsPaired,
+    colIndexBarcode,
     colIndexAvailability,
     colIndexCostMode,
     colIndexRack,
@@ -1103,19 +1137,23 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
     const productByMasterMap = new Map();
     const productBySkuMap = new Map();
-    const productByNameMap = new Map();
     for (const p of allUserProducts) {
       if (p.masterSku) productByMasterMap.set(p.masterSku.toLowerCase().trim(), p);
       if (p.sku) productBySkuMap.set(p.sku.toLowerCase().trim(), p);
-      if (p.productName) productByNameMap.set(p.productName.toLowerCase().trim(), p);
     }
 
     const variantBySkuMap = new Map();
-    for (const v of matchedVariants) {
-      if (v.variantSku) {
-        variantBySkuMap.set(v.variantSku.toLowerCase().trim(), v);
-      }
-    }
+    const variantByParent = new Map();
+    const pairKey = (master, sku) => JSON.stringify([master.trim().toLowerCase(), sku.trim().toLowerCase()]);
+    const ambiguousSkus = new Set();
+    const indexVariant = v => {
+      if (!v.variantSku) return;
+      const key = v.variantSku.toLowerCase().trim();
+      if (variantBySkuMap.has(key) && variantBySkuMap.get(key).id !== v.id) ambiguousSkus.add(key);
+      variantBySkuMap.set(key, v);
+      variantByParent.set(pairKey(v.product.masterSku, key), v);
+    };
+    matchedVariants.forEach(indexVariant);
 
     // Fallback case-insensitive lookup only for SKUs not matched by exact case or parent SKU
     const unmatchedSkus = sheetVariantSkus.filter((s) => {
@@ -1136,13 +1174,30 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
         },
         include: variantInclude,
       });
-      for (const v of ciVariants) {
-        if (v.variantSku) {
-          variantBySkuMap.set(v.variantSku.toLowerCase().trim(), v);
-        }
-      }
+      ciVariants.forEach(indexVariant);
     }
 
+    const variantUpdate = !createProducts && targetSheetName === "Product_Update" &&
+      hasExplicitVariantSkuCol && colIndexMasterSku >= 0;
+    let barcodeRows = rows;
+    if (variantUpdate) {
+      // Validate the entire sheet before writing. A variant SKU can recur under another master.
+      const seenPairs = new Set();
+      barcodeRows = rows.map((row, index) => {
+        if (index < dataStartRow) return row;
+        const pair = pairKey(String(row[colIndexMasterSku] ?? ""), String(row[colIndexVariantSku] ?? ""));
+        if (seenPairs.has(pair) || !variantByParent.has(pair)) {
+          throw new Error(`Row ${index + 1}: use one row per existing Master SKU and Variant SKU pair.`);
+        }
+        seenPairs.add(pair);
+        if (colIndexBarcode < 0) return row;
+        const copy = [...row];
+        copy[colIndexVariantSku] = pair;
+        return copy;
+      });
+    }
+    const barcodes = barcodeUpdates(barcodeRows, dataStartRow, colIndexVariantSku, colIndexBarcode,
+      variantUpdate ? variantByParent : variantBySkuMap, variantUpdate ? new Set() : ambiguousSkus);
     const afterPrefetchMs = Date.now();
     const startTotalMs = Date.now();
     const pendingVariantUpdatesList = [];
@@ -1172,6 +1227,11 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     };
 
     const stageProductChanges = (product, fields) => {
+      const parent = profile?.parents.get(fields.masterSku.toLowerCase());
+      if (parent) {
+        const summary = parentFields(parent);
+        fields = { ...fields, ...summary, cost: summary.productCost };
+      }
       const stagedProduct = pendingProductUpdates.get(product.id) || {
         colors: Array.isArray(product.colors) ? [...product.colors] : [],
         sizes: product.sizeList
@@ -1256,7 +1316,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       const unit = colIndexUnit !== -1 ? String(row[colIndexUnit] || "").trim() : "";
       const color = colIndexColor !== -1 ? String(row[colIndexColor] || "").trim() : "";
       const rawSize = colIndexSize !== -1 ? String(row[colIndexSize] || "").trim() : "";
-      const sizeTokens = rawSize
+      const sizeTokens = variantUpdate ? [rawSize] : rawSize
         ? rawSize.split(",").map((s) => s.trim()).filter(Boolean)
         : [""];
       const baseVariantSku = variantSku;
@@ -1318,9 +1378,13 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
       try {
         // O(1) lookup from prefetched variants map (only when variantSku is provided)
-        const existingVariant = variantSku
-          ? variantBySkuMap.get(variantSku.toLowerCase()) || null
-          : null;
+        const explicitMaster = Boolean(String(masterSkuRaw ?? "").trim());
+        const existingVariant = explicitMaster
+          ? variantByParent.get(pairKey(masterSku, variantSku))
+          : variantBySkuMap.get(variantSku.toLowerCase());
+        if (!explicitMaster && ambiguousSkus.has(variantSku.toLowerCase())) {
+          throw new Error("Variant SKU matches multiple products. Include Master SKU.");
+        }
 
         let product = null;
 
@@ -1333,7 +1397,9 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           if (myntraSku && myntraSku !== (existingVariant.myntraSku || "")) variantUpdateData.myntraSku = myntraSku;
           if (fsnCode && fsnCode !== (existingVariant.fsnCode || "")) variantUpdateData.fsnCode = fsnCode;
           if (rackAddress && rackAddress !== (existingVariant.rackAddress || "")) variantUpdateData.rackAddress = rackAddress;
-          if (existingVariant.isActive === false) variantUpdateData.isActive = true;
+          if (profile || variantUpdate) {
+            if (isActive !== null && existingVariant.isActive !== isActive) variantUpdateData.isActive = isActive;
+          } else if (existingVariant.isActive === false) variantUpdateData.isActive = true;
 
           if (Object.keys(variantUpdateData).length > 0) {
             pendingVariantUpdatesList.push({
@@ -1500,7 +1566,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             gender,
             hsnCode,
             description,
-            marketplace: effectiveMarketplace,
+            marketplace: variantUpdate ? marketplace : effectiveMarketplace,
             referenceParty,
             gstRate,
             cost,
@@ -1511,18 +1577,18 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             minStock,
             reorderStock,
             rackAddress,
-            asin,
-            myntraSku,
-            fsnCode,
+            asin: variantUpdate ? undefined : asin,
+            myntraSku: variantUpdate ? undefined : myntraSku,
+            fsnCode: variantUpdate ? undefined : fsnCode,
             productPoints,
             isPaired,
             availability,
-            isActive,
+            isActive: variantUpdate ? null : isActive,
           });
 
           updatedCount++;
         } else if (
-          !hasExplicitVariantSkuCol &&
+          !hasExplicitVariantSkuCol && !explicitMaster &&
           (productBySkuMap.has(variantSku.toLowerCase()) ||
             productByMasterMap.has(variantSku.toLowerCase()) ||
             productByMasterMap.has(masterSku.toLowerCase()))
@@ -1583,9 +1649,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           // ==================================================================
           product =
             productByMasterMap.get(masterSku.toLowerCase()) ||
-            productBySkuMap.get(masterSku.toLowerCase()) ||
-            (productSku ? productBySkuMap.get(productSku.toLowerCase()) : null) ||
-            (productName ? productByNameMap.get(productName.toLowerCase()) : null) ||
+            (!explicitMaster && productBySkuMap.get(masterSku.toLowerCase())) ||
+            (!explicitMaster && productSku && productBySkuMap.get(productSku.toLowerCase())) ||
             null;
 
           if (!product) {
@@ -1620,6 +1685,12 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               isActive: isActive !== null ? isActive : true,
               colors: color ? [color] : [],
               sizeList: size || null,
+              ...(profile ? {
+                ...parentFields(profile.parents.get(newKey)),
+                colors: String(profile.parents.get(newKey).Colors || "").split(",").map(c => c.trim()).filter(Boolean),
+                sizeList: String(profile.parents.get(newKey).Sizes || "").trim() || null,
+                imageUrl: String(profile.parents.get(newKey)["Image URL"] || "").trim() || null,
+              } : {}),
             };
             product = {
               _isNew: true,
@@ -1631,11 +1702,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
             pendingNewProductsMap.set(newKey, { data: newProdData, ref: product });
             if (product.masterSku) productByMasterMap.set(product.masterSku.toLowerCase().trim(), product);
             if (product.sku) productBySkuMap.set(product.sku.toLowerCase().trim(), product);
-            if (product.productName) productByNameMap.set(product.productName.toLowerCase().trim(), product);
           } else if (product._isNew) {
             const np = pendingNewProductsMap.get(product.__newKey);
             if (np) {
-              if (effectiveMarketplace) {
+              if (!profile && effectiveMarketplace) {
                 const curMps = String(np.data.marketplace || "")
                   .split(",")
                   .map((s) => s.trim())
@@ -1740,6 +1810,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
               fsnCode: fsnCode || null,
               rackAddress: rackAddress || null,
               attrEntries,
+              ...(profile ? { cost, mrp: Number(mrp) || 0, isActive: isActive ?? true } : {}),
             });
           }
 
@@ -1873,7 +1944,8 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           myntraSku: v.myntraSku,
           fsnCode: v.fsnCode,
           rackAddress: v.rackAddress,
-          isActive: true,
+          isActive: v.isActive ?? true,
+          ...(profile ? { cost: v.cost, mrp: v.mrp } : {}),
         }));
       if (variantCreatePayloads.length > 0) {
         await prisma.productVariant.createMany({
@@ -2143,6 +2215,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
       }
     }
 
+    await applyBarcodeUpdates(prisma, userId, barcodes);
     // Flush only genuinely new dropdown options
     const afterDbFlushMs = Date.now();
     await flushNewDropdownOptions(uniqueOptionValues);
@@ -2178,7 +2251,10 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     const allProducts = Array.from(affectedProducts.values());
 
     let message = "";
-    if (importedCount > 0 && updatedCount > 0) {
+    if ((profile || createProducts) && allProducts.length > 0) {
+      message = `Processed ${allProducts.length} product(s). ${pendingNewVariantsList.length} new variant(s), ${updatedCount} updated record(s).`;
+      if (errors.length) message += ` ${errors.length} row error(s): ${errors[0].error}`;
+    } else if (importedCount > 0 && updatedCount > 0) {
       message = `Successfully imported ${importedCount} new variant(s) and updated ${updatedCount} existing variant(s) across ${allProducts.length} product(s).`;
     } else if (importedCount > 0) {
       message = `Successfully imported ${importedCount} new variant(s) across ${allProducts.length} product(s).`;
@@ -2224,6 +2300,11 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
   const updatedProducts = [];
   const dataStartRow = headerRowIndex + 1;
+  const isProfileUpdate = targetSheetName === "Product_Update" || colIndexBarcode >= 0 ||
+    headerRow.some(cell => String(cell).trim() === "Variant SKU (Reference)");
+  const productBarcodes = barcodeUpdates(rows, dataStartRow, colIndexMasterSku, colIndexBarcode,
+    branchBByMasterMap, new Set(), "Master SKU");
+  const seenMasters = new Set();
 
   for (let rowNum = dataStartRow; rowNum < rows.length; rowNum++) {
     const row = rows[rowNum];
@@ -2231,7 +2312,14 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
 
     const masterSkuRaw = colIndexMasterSku !== -1 ? row[colIndexMasterSku] : "";
     const productNameRaw = colIndexProductName !== -1 ? row[colIndexProductName] : "";
-    const masterSku = String(masterSkuRaw || productNameRaw || "").trim();
+    const masterSku = String(masterSkuRaw || (isProfileUpdate ? "" : productNameRaw) || "").trim();
+    if (isProfileUpdate) {
+      const key = masterSku.toLowerCase();
+      if (!branchBByMasterMap.has(key) || seenMasters.has(key)) {
+        throw new Error(`Row ${rowNum + 1}: use one row per existing Master SKU.`);
+      }
+      seenMasters.add(key);
+    }
 
     if (!masterSku) continue;
 
@@ -2261,7 +2349,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     try {
       const existingProduct =
         branchBByMasterMap.get(masterSku.toLowerCase()) ||
-        branchBBySkuMap.get(masterSku.toLowerCase()) ||
+        (!masterSkuRaw && branchBBySkuMap.get(masterSku.toLowerCase())) ||
         null;
 
       if (!existingProduct) {
@@ -2327,14 +2415,38 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
           branchBUniqueOptions.unit.add(updateData.unit);
         }
 
-        if (Object.keys(updateData).length > 0) {
+        const list = index => String(row[index] ?? "").split(",").map(s => s.trim()).filter(Boolean);
+        const colors = isProfileUpdate ? list(colIndexColor) : [];
+        const sizes = isProfileUpdate ? list(colIndexSize) : [];
+        const colorsChanged = colors.length > 0 && colors.join(",") !== existingProduct.colors?.join(",");
+        const sizesChanged = sizes.length > 0 && sizes.join(",") !== String(existingProduct.sizeList || "").replace(/\s*,\s*/g, ",");
+        if (isProfileUpdate) {
+          const textFields = {
+            subCategory: subCategoryRaw, gender: genderRaw, hsnCode: hsnRaw, description: descRaw,
+            marketplace: marketplaceRaw, referenceParty: refPartyRaw, availability: row[colIndexAvailability],
+          };
+          for (const [key, raw] of Object.entries(textFields)) {
+            const value = String(raw ?? "").trim();
+            if (value && value !== existingProduct[key]) updateData[key] = value;
+          }
+          for (const [key, raw] of Object.entries({ gstRate: gstRaw, productPoints: row[colIndexProductPoints] })) {
+            if (String(raw ?? "").trim() && Number.isFinite(Number(raw)) && Number(raw) !== existingProduct[key]) updateData[key] = Number(raw);
+          }
+          for (const [key, raw] of Object.entries({ isActive: activeRaw, isPaired: row[colIndexIsPaired] })) {
+            const value = String(raw ?? "").trim().toLowerCase();
+            if (!["yes", "no", "true", "false", "1", "0", "active", "inactive"].includes(value)) continue;
+            const flag = ["yes", "true", "1", "active"].includes(value);
+            if (flag !== existingProduct[key]) updateData[key] = flag;
+          }
+        }
+        const fieldsChanged = Object.keys(updateData).length > 0 || colorsChanged || sizesChanged;
+        if (fieldsChanged) {
           branchBPendingUpdates.set(existingProduct.id, {
-            colors: existingProduct.colors || [],
-            sizes: [],
-            colorsChanged: false,
-            sizesChanged: false,
+            colors, sizes, colorsChanged, sizesChanged,
             data: updateData,
           });
+        }
+        if (fieldsChanged || productBarcodes.has(existingProduct.id)) {
           updatedProducts.push(existingProduct);
           updatedCount++;
         }
@@ -2363,6 +2475,7 @@ export const importProductsFromExcelService = async (userId, fileBuffer) => {
     flushBulkProductUpdates(branchBPendingUpdates),
     flushNewDropdownOptions(branchBUniqueOptions),
   ]);
+  await applyBarcodeUpdates(prisma, userId, productBarcodes, "product");
   console.log(
     `[importProductsFromExcel:BranchB] rows=${rows.length - dataStartRow}, updated=${updatedCount}, imported=${importedCount}, elapsed=${Date.now() - branchBStartMs}ms`
   );
