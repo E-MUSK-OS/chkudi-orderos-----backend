@@ -2,6 +2,7 @@ import prisma from "../../../config/prisma.js";
 import { attachStatuses } from "./vendorStatus.js";
 import { publicConfig, readPublicToken } from "../auth/publicPolicy.js";
 import { exchangeRefreshToken } from "../client/spApiClient.js";
+import { fetchOrderCatalogTitles } from "./vendorCatalog.js";
 import {
   catalogIndex,
   fetchOrders,
@@ -139,7 +140,16 @@ function problem(err) {
   return "Could not sync Amazon POs. Check the connection and retry.";
 }
 
-export async function processOrders(db, userId, input, orders, index, auto, refresh = false) {
+export async function processOrders(
+  db,
+  userId,
+  input,
+  orders,
+  index,
+  auto,
+  refresh = false,
+  amazonTitles = new Map(),
+) {
   const { storeId, accountId, selection } = input;
   const store = await storeFor(db, userId, storeId);
   const links = await db.vendorPoLink.findMany({ where: { userId, OR: [{ storeId }, { accountId }] } });
@@ -175,7 +185,7 @@ export async function processOrders(db, userId, input, orders, index, auto, refr
     const selected = selection?.find((s) => s.poNumber === poNumber);
     let data;
     try {
-      data = normalizePo(order, index);
+      data = normalizePo(order, index, amazonTitles);
     } catch (error) {
       if (!error.poError) throw error;
       row.state = error.message;
@@ -243,6 +253,9 @@ export async function processOrders(db, userId, input, orders, index, auto, refr
             packableQuantity: canMerge ? fresh.packableQuantity : 0,
             rawData: {
               ...old.rawData,
+              ...(fresh.rawData["Amazon product name"]
+                ? { "Amazon product name": fresh.rawData["Amazon product name"] }
+                : {}),
               "Accepted quantity": acceptedQuantity ?? "—",
               "Rejected quantity": rejectedQuantity ?? "—",
             },
@@ -330,11 +343,24 @@ export async function runSync(userId, input, auto = false) {
         orders.push(po);
       }
     }
-    const index = await catalog(userId, orders);
-    if (!selection && !auto) return processOrders(prisma, userId, input, orders, index, false);
+    const [index, amazonTitles] = await Promise.all([
+      catalog(userId, orders),
+      fetchOrderCatalogTitles({ accessToken, userId, accountId, orders }),
+    ]);
+    if (!selection && !auto)
+      return processOrders(prisma, userId, input, orders, index, false, false, amazonTitles);
     return await prisma.$transaction(
       async (db) => {
-        const result = await processOrders(db, userId, input, orders, index, auto);
+        const result = await processOrders(
+          db,
+          userId,
+          input,
+          orders,
+          index,
+          auto,
+          false,
+          amazonTitles,
+        );
         await db.amazonSyncLog.create({
           data: {
             ...log,

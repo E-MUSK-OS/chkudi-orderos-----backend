@@ -90,7 +90,7 @@ export function catalogIndex(products, mappings) {
   return index;
 }
 
-export function normalizePo(order, catalog) {
+export function normalizePo(order, catalog, amazonTitles = new Map()) {
   const d = order.orderDetails;
   const poNumber = key(order.purchaseOrderNumber);
   const vendorCode = key(d?.sellingParty?.partyId);
@@ -133,12 +133,14 @@ export function normalizePo(order, catalog) {
     const unitPrice = Number(price.amount);
     const totalAmount = Math.round(unitPrice * quantity * 100) / 100;
     const lineNo = Number(line.itemSequenceNumber) || i + 1;
+    const amazonProductName = asin ? amazonTitles?.get(key(asin)) || "" : "";
     const rawData = {
       Line: lineNo,
       SKU: sku,
       "Vendor SKU": vendorSku,
       ASIN: asin,
       Product: p?.productName || "",
+      ...(amazonProductName ? { "Amazon product name": amazonProductName } : {}),
       Mapping: p ? "Mapped" : "Unmapped SKU",
       "Order units": packs,
       "Unit type": q.unitOfMeasure,

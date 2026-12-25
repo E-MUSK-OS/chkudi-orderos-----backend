@@ -14,6 +14,7 @@ import {
   updatePackingScanStatusByAwb,
   updatePackingScanStatusById,
 } from "../repositories/flipkartOrder.repository.js";
+import { syncOrderStockFromDefaultWarehouse } from "../services/omnichannelInventory.service.js";
 import {
   syncFlipkartDailySummaryForUserAndDate,
   getFlipkartDailySummary,
@@ -233,7 +234,31 @@ export const savePrintedOrdersController = async (req, res, next) => {
       });
     }
 
+    const batchStart = Date.now();
     const result = await savePrintedFlipkartOrders(userId, orders, batchId);
+
+    if (Array.isArray(result?.orders) && result.orders.length > 0) {
+      const newlyCreatedItems = result.orders
+        .filter((o) => {
+          const created = o.createdAt ? new Date(o.createdAt).getTime() : 0;
+          const updated = o.updatedAt ? new Date(o.updatedAt).getTime() : 0;
+          return created >= batchStart - 2000 && Math.abs(updated - created) < 2000;
+        })
+        .map((o) => ({
+          sku: o.sku,
+          fsn: o.fsn,
+          quantity: Math.max(1, Number(o.quantity) || 1),
+        }))
+        .filter((i) => i.sku || i.fsn);
+
+      if (newlyCreatedItems.length > 0) {
+        await syncOrderStockFromDefaultWarehouse({
+          userId,
+          items: newlyCreatedItems,
+          mode: "DEDUCT",
+        });
+      }
+    }
 
     try {
       const todayStr = getIstDateString();

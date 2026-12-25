@@ -5,6 +5,7 @@ import {
   upsertRequestedPOService,
   deleteRequestedPOService,
 } from "../services/requestedPo.service.js";
+import { enrichRequestedPoAmazonNames } from "../modules/amazon/orders/vendorCatalog.js";
 
 export const getRequestedPOs = async (req, res, next) => {
   try {
@@ -29,6 +30,25 @@ export const getLatestPoDates = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       data: dates,
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const enrichAmazonProductNames = async (req, res, next) => {
+  try {
+    const po = await getRequestedPOByIdService(req.params.id, req.user.id);
+    if (!po) {
+      return res.status(404).json({
+        success: false,
+        message: "Purchase order not found.",
+      });
+    }
+    const enriched = await enrichRequestedPoAmazonNames(po, req.user.id);
+    return res.status(200).json({
+      success: true,
+      data: enriched,
     });
   } catch (err) {
     next(err);

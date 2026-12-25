@@ -4,6 +4,7 @@ import {
   getRequestedPOs,
   getLatestPoDates,
   getRequestedPOById,
+  enrichAmazonProductNames,
   createRequestedPO,
   updateRequestedPO,
   deleteRequestedPO,
@@ -14,6 +15,7 @@ const router = Router();
 router.get("/", verifyJWT, getRequestedPOs);
 router.get("/latest-dates", verifyJWT, getLatestPoDates);
 router.get("/:id", verifyJWT, getRequestedPOById);
+router.post("/:id/enrich-amazon-names", verifyJWT, enrichAmazonProductNames);
 router.post("/", verifyJWT, createRequestedPO);
 router.put("/:id", verifyJWT, updateRequestedPO);
 router.delete("/:id", verifyJWT, deleteRequestedPO);

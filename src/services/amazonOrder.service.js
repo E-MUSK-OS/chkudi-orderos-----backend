@@ -25,12 +25,37 @@ import {
   getOrderProcessDashboardAnalytics,
 } from "../repositories/orderProcessTotal.repository.js";
 import { getIO } from "../socket/socket.js";
+import { syncOrderStockFromDefaultWarehouse } from "./omnichannelInventory.service.js";
 
 export const savePrintedOrdersService = async (userId, orders, batchId, staffId = userId) => {
   if (!Array.isArray(orders) || orders.length === 0) {
     return { count: 0, orders: [] };
   }
+  const batchStart = Date.now();
   const saved = await savePrintedAmazonOrders(userId, orders, batchId);
+
+  if (saved.length > 0) {
+    const newlyCreatedItems = saved
+      .filter((o) => {
+        const created = o.createdAt ? new Date(o.createdAt).getTime() : 0;
+        const updated = o.updatedAt ? new Date(o.updatedAt).getTime() : 0;
+        return created >= batchStart - 2000 && Math.abs(updated - created) < 2000;
+      })
+      .map((o) => ({
+        sku: o.sku,
+        asin: o.asin,
+        quantity: Math.max(1, Number(o.quantity) || 1),
+      }))
+      .filter((i) => i.sku || i.asin);
+
+    if (newlyCreatedItems.length > 0) {
+      await syncOrderStockFromDefaultWarehouse({
+        userId,
+        items: newlyCreatedItems,
+        mode: "DEDUCT",
+      });
+    }
+  }
 
   if (batchId && saved.length) {
     await updateBatchPrintedOrders(userId, batchId, staffId);

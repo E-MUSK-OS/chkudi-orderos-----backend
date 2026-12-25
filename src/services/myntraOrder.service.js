@@ -4,6 +4,7 @@ import {
   getValidMyntraConnection,
   refreshMyntraToken,
 } from "./marketplaceAccount.service.js";
+import { syncOrderStockFromDefaultWarehouse } from "./omnichannelInventory.service.js";
 
 function getMyntraWebhookBaseUrl() {
   const liveUrl = (
@@ -349,6 +350,8 @@ async function callMyntraPartnerApiRaw(connCtx, method, endpointPath, body = und
   };
 }
 
+const IN_FLIGHT_ORDER_LOCKS = new Map();
+
 export const upsertMyntraOrderFromPayload = async (
   userId,
   marketplaceAccountId,
@@ -359,6 +362,39 @@ export const upsertMyntraOrderFromPayload = async (
   if (!fields.sellerOrderId) {
     throw new Error("Myntra order payload is missing sellerOrderId.");
   }
+
+  const lockKey = `${userId}:${fields.sellerOrderId}`;
+  const prevLock = IN_FLIGHT_ORDER_LOCKS.get(lockKey) || Promise.resolve();
+  let releaseLock;
+  const currentLock = new Promise((resolve) => {
+    releaseLock = resolve;
+  });
+  IN_FLIGHT_ORDER_LOCKS.set(lockKey, currentLock);
+
+  await prevLock;
+  try {
+    return await upsertMyntraOrderFromPayloadLocked(
+      userId,
+      marketplaceAccountId,
+      payload,
+      fields,
+      eventName
+    );
+  } finally {
+    releaseLock();
+    if (IN_FLIGHT_ORDER_LOCKS.get(lockKey) === currentLock) {
+      IN_FLIGHT_ORDER_LOCKS.delete(lockKey);
+    }
+  }
+};
+
+const upsertMyntraOrderFromPayloadLocked = async (
+  userId,
+  marketplaceAccountId,
+  payload,
+  fields,
+  eventName = null
+) => {
 
   const existingRow = await prisma.myntraOrder.findUnique({
     where: {
@@ -385,7 +421,11 @@ export const upsertMyntraOrderFromPayload = async (
       : {};
   const incomingRaw =
     payload && typeof payload === "object" ? payload : {};
+  const wasStockSynced = existingRaw.omnichannelStockSynced === true;
   const mergedRawPayload = {
+    ...existingRaw,
+    ...incomingRaw,
+    ...(wasStockSynced ? { omnichannelStockSynced: true } : {}),
     ...existingRaw,
     ...incomingRaw,
     ...(existingRaw.assignedTag && !incomingRaw.assignedTag
@@ -472,6 +512,67 @@ export const upsertMyntraOrderFromPayload = async (
       lastWebhookEvent: eventName,
     },
   });
+
+  if (record.sku) {
+    const skuParts = String(record.sku)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const totalQty = Math.max(1, Number(record.quantity) || skuParts.length || 1);
+    const perSkuQty = Math.max(1, Math.floor(totalQty / Math.max(1, skuParts.length)));
+    const orderItems = skuParts.map((sku) => ({ sku, quantity: perSkuQty }));
+
+    const isRecentOrder =
+      record.createdAt &&
+      Date.now() - new Date(record.createdAt).getTime() <= 10 * 60 * 1000;
+    const shouldDeduct =
+      !wasStockSynced &&
+      record.status !== "CANCELLED" &&
+      (!existingRow || !String(existingRow.sku || "").trim() || isRecentOrder);
+
+    if (shouldDeduct) {
+      try {
+        const claimed = await prisma.$executeRaw`
+          UPDATE "Myntra_Orders"
+          SET "rawPayload" = COALESCE("rawPayload"::jsonb, '{}'::jsonb) || '{"omnichannelStockSynced": true}'::jsonb
+          WHERE "id" = ${record.id}
+            AND COALESCE(("rawPayload"::jsonb->>'omnichannelStockSynced')::boolean, false) = false
+        `;
+        if (claimed > 0) {
+          await syncOrderStockFromDefaultWarehouse({
+            userId,
+            items: orderItems,
+            mode: "DEDUCT",
+          });
+        }
+      } catch (err) {
+        console.warn("[Omnichannel] Myntra order deduct failed:", err?.message);
+      }
+    } else if (
+      existingRow &&
+      existingRow.status !== "CANCELLED" &&
+      record.status === "CANCELLED" &&
+      (wasStockSynced || isRecentOrder)
+    ) {
+      try {
+        const claimedRestore = await prisma.$executeRaw`
+          UPDATE "Myntra_Orders"
+          SET "rawPayload" = COALESCE("rawPayload"::jsonb, '{}'::jsonb) || '{"omnichannelStockSynced": false}'::jsonb
+          WHERE "id" = ${record.id}
+            AND COALESCE(("rawPayload"::jsonb->>'omnichannelStockSynced')::boolean, false) = true
+        `;
+        if (claimedRestore > 0) {
+          await syncOrderStockFromDefaultWarehouse({
+            userId,
+            items: orderItems,
+            mode: "RESTORE",
+          });
+        }
+      } catch (err) {
+        console.warn("[Omnichannel] Myntra order restore failed:", err?.message);
+      }
+    }
+  }
 
   return record;
 };
@@ -2295,7 +2396,11 @@ export const upsertMyntraReturnFromPayload = async (
       : {};
   const incomingRaw =
     payload && typeof payload === "object" ? payload : {};
+  const wasStockSynced = existingRaw.omnichannelStockSynced === true;
   const mergedRawPayload = {
+    ...existingRaw,
+    ...incomingRaw,
+    ...(wasStockSynced ? { omnichannelStockSynced: true } : {}),
     ...existingRaw,
     ...incomingRaw,
   };
