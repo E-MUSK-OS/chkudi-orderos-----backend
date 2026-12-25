@@ -23,6 +23,7 @@ import {
   isMyntraMarketplaceEnabled,
   pushMyntraInventoryBestEffort,
   resolveMyntraSku,
+  syncMyntraCatalogAndWarehouseForUser,
 } from "../utils/myntraInventorySync.js";
 
 export const syncProductInventoryService = async (
@@ -102,6 +103,8 @@ export const syncProductInventoryService = async (
       ? warehouses.filter((w) => allocationMap.has(w.id))
       : warehouses;
     const myntraEntries = [];
+    const myntraWarehouseIds = new Set();
+    const myntraVariantIds = new Set();
 
     for (const variant of variants) {
       const myntraSku = resolveMyntraSku(variant, product);
@@ -140,6 +143,8 @@ export const syncProductInventoryService = async (
             created.id,
           );
           if (myntraSku) {
+            myntraWarehouseIds.add(warehouse.id);
+            myntraVariantIds.add(variant.id);
             myntraEntries.push({
               skuCode: myntraSku,
               warehouseId: warehouse.warehouseCode || "WH1",
@@ -160,6 +165,8 @@ export const syncProductInventoryService = async (
             existing.id,
           );
           if (myntraSku) {
+            myntraWarehouseIds.add(warehouse.id);
+            myntraVariantIds.add(variant.id);
             myntraEntries.push({
               skuCode: myntraSku,
               warehouseId: warehouse.warehouseCode || "WH1",
@@ -171,7 +178,11 @@ export const syncProductInventoryService = async (
     }
 
     if (myntraEntries.length > 0) {
-      await pushMyntraInventoryBestEffort(userId, myntraEntries);
+      await syncMyntraCatalogAndWarehouseForUser(userId, {
+        warehouseIds: Array.from(myntraWarehouseIds),
+        variantIds: Array.from(myntraVariantIds),
+        entries: myntraEntries,
+      });
     }
   } catch (err) {
     console.error(`syncProductInventoryService error for product ${productId}:`, err);
@@ -215,6 +226,8 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
     const toCreate = [];
     const createdVariantIds = new Set();
     const myntraEntries = [];
+    const myntraWarehouseIds = new Set();
+    const myntraVariantIds = new Set();
 
     for (const v of variants) {
       const existingWhIds = new Set((v.inventories || []).map((inv) => inv.warehouseId));
@@ -238,6 +251,8 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
           });
           createdVariantIds.add(v.id);
           if (myntraSku) {
+            myntraWarehouseIds.add(w.id);
+            myntraVariantIds.add(v.id);
             myntraEntries.push({
               skuCode: myntraSku,
               warehouseId: w.warehouseCode || "WH1",
@@ -265,7 +280,12 @@ export const syncManyProductsInventoryService = async (productIds, userId) => {
       `;
 
       if (myntraEntries.length > 0) {
-        await pushMyntraInventoryBestEffort(userId, myntraEntries, { isAsync: true });
+        await syncMyntraCatalogAndWarehouseForUser(userId, {
+          warehouseIds: Array.from(myntraWarehouseIds),
+          variantIds: Array.from(myntraVariantIds),
+          entries: myntraEntries,
+          isAsync: true,
+        });
       }
     }
   } catch (err) {

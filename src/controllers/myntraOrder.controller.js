@@ -234,7 +234,7 @@ export const updateMyntraInventoryController = async (req, res, next) => {
   try {
     const data = await updateMyntraInventoryService(req.user.id, {
       entries: Array.isArray(req.body) ? req.body : req.body?.entries || [],
-      isAsync: Boolean(req.query?.async === "true"),
+      isAsync: Boolean(req.query?.async === "true" || req.body?.isAsync === true),
     });
     return res.status(200).json({ success: true, data });
   } catch (err) {

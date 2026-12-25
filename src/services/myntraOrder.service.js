@@ -237,7 +237,7 @@ async function callMyntraPartnerApi(
     json = null;
   }
 
-  if (!res.ok) {
+  if (!res.ok || json?.success === false) {
     const msg =
       json?.statusMessage ||
       json?.message ||
@@ -1285,7 +1285,13 @@ export const upsertMyntraSkusService = async (
   { skus = [], marketplaceAccountId = null }
 ) => {
   const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
-  return callMyntraPartnerApi(connCtx, "PUT", "/sku", skus);
+  const cleanSkus = (Array.isArray(skus) ? skus : [])
+    .map((entry) => ({
+      sku: String(entry?.sku ?? entry?.skuCode ?? "").trim(),
+      price: Math.max(0, Number(entry?.price ?? 0) || 0),
+    }))
+    .filter((entry) => Boolean(entry.sku));
+  return callMyntraPartnerApi(connCtx, "PUT", "/sku", cleanSkus);
 };
 
 export const upsertMyntraWarehouseSkusService = async (
@@ -1293,7 +1299,21 @@ export const upsertMyntraWarehouseSkusService = async (
   { warehouses = [], marketplaceAccountId = null }
 ) => {
   const connCtx = await getValidMyntraConnection(userId, marketplaceAccountId);
-  return callMyntraPartnerApi(connCtx, "PUT", "/warehouse", warehouses);
+  const cleanWarehouses = (Array.isArray(warehouses) ? warehouses : [])
+    .map((entry) => ({
+      warehouseName: String(
+        entry?.warehouseName ?? entry?.warehouseCode ?? ""
+      ).trim(),
+      skus: Array.from(
+        new Set(
+          (Array.isArray(entry?.skus) ? entry.skus : [])
+            .map((s) => String(s || "").trim())
+            .filter(Boolean)
+        )
+      ),
+    }))
+    .filter((entry) => Boolean(entry.warehouseName) && entry.skus.length > 0);
+  return callMyntraPartnerApi(connCtx, "PUT", "/warehouse", cleanWarehouses);
 };
 
 function buildMockWebhookEndpoint(userId, webhookEvent) {
@@ -1532,6 +1552,7 @@ export const updateMyntraOrdersStatusService = async (
   }
 
   // Sync to Myntra Partner API strictly for PICKING (Accept only)
+  const acceptResponses = {};
   if (cleanStatus === "PICKING") {
     const connCtx = await getValidMyntraConnection(userId);
     const formattedTime = new Date().toISOString().replace("T", " ").slice(0, 19);
@@ -1578,7 +1599,7 @@ export const updateMyntraOrdersStatusService = async (
       }
 
       try {
-        await callMyntraPartnerApi(
+        const acceptRes = await callMyntraPartnerApi(
           connCtx,
           "PUT",
           `/partner/v4/order/${encodeURIComponent(sellerOrderId)}/accept`,
@@ -1588,6 +1609,7 @@ export const updateMyntraOrdersStatusService = async (
             orderLineEntries: acceptLines,
           }
         );
+        acceptResponses[sellerOrderId] = acceptRes;
       } catch (e) {
         e.message = `[Myntra Accept] ${e.message}`;
         throw e;
@@ -1628,6 +1650,9 @@ export const updateMyntraOrdersStatusService = async (
     status: cleanStatus,
     ...(Object.keys(picklistAssignments).length > 0
       ? { picklistAssignments }
+      : {}),
+    ...(Object.keys(acceptResponses).length > 0
+      ? { acceptResponses }
       : {}),
   };
 };

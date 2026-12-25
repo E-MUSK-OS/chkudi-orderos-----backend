@@ -169,12 +169,14 @@ export const getInventories = async ({
   // Search
   // ======================================================
 
-  if (search) {
-    where.OR = [
+  const trimmedSearch = String(search || "").trim();
+
+  if (trimmedSearch) {
+    const searchConditions = [
       {
         productVariant: {
           asin: {
-            contains: search,
+            contains: trimmedSearch,
             mode: "insensitive",
           },
         },
@@ -182,37 +184,15 @@ export const getInventories = async ({
       {
         productVariant: {
           variantSku: {
-            contains: search,
+            contains: trimmedSearch,
             mode: "insensitive",
-          },
-        },
-      },
-
-      {
-        productVariant: {
-          product: {
-            productName: {
-              contains: search,
-              mode: "insensitive",
-            },
-          },
-        },
-      },
-
-      {
-        productVariant: {
-          product: {
-            asin: {
-              contains: search,
-              mode: "insensitive",
-            },
           },
         },
       },
       {
         productVariant: {
           myntraSku: {
-            contains: search,
+            contains: trimmedSearch,
             mode: "insensitive",
           },
         },
@@ -220,8 +200,30 @@ export const getInventories = async ({
       {
         productVariant: {
           fsnCode: {
-            contains: search,
+            contains: trimmedSearch,
             mode: "insensitive",
+          },
+        },
+      },
+      {
+        productVariant: {
+          attributes: {
+            some: {
+              attributeValue: {
+                contains: trimmedSearch,
+                mode: "insensitive",
+              },
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            productName: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
           },
         },
       },
@@ -229,13 +231,108 @@ export const getInventories = async ({
         productVariant: {
           product: {
             masterSku: {
-              contains: search,
+              contains: trimmedSearch,
               mode: "insensitive",
             },
           },
         },
       },
+      {
+        productVariant: {
+          product: {
+            asin: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            myntraSku: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            fsnCode: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            brand: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            category: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        productVariant: {
+          product: {
+            marketplace: {
+              contains: trimmedSearch,
+              mode: "insensitive",
+            },
+          },
+        },
+      },
+      {
+        warehouse: {
+          warehouseName: {
+            contains: trimmedSearch,
+            mode: "insensitive",
+          },
+        },
+      },
+      {
+        warehouse: {
+          warehouseCode: {
+            contains: trimmedSearch,
+            mode: "insensitive",
+          },
+        },
+      },
     ];
+
+    if (/^\d+$/.test(trimmedSearch)) {
+      const numericSearch = Number(trimmedSearch);
+      if (Number.isSafeInteger(numericSearch) && numericSearch <= 2147483647) {
+        searchConditions.push(
+          { availableStock: numericSearch },
+          { reservedStock: numericSearch },
+          { incomingStock: numericSearch },
+          { damagedStock: numericSearch },
+          { reorderLevel: numericSearch },
+        );
+      }
+    }
+
+    if (trimmedSearch.toLowerCase() === "out of stock") {
+      searchConditions.push({ availableStock: 0 });
+    }
+
+    where.OR = searchConditions;
   }
 
   // ======================================================
@@ -296,6 +393,20 @@ export const getInventories = async ({
           { productVariant: { product: { AND: [{ fsnCode: { not: null } }, { fsnCode: { not: "" } }] } } },
           { productVariant: { product: { marketplace: { contains: "flipkart", mode: "insensitive" } } } },
         ],
+      },
+    ];
+  } else if (cleanMarketplace && cleanMarketplace !== "ALL") {
+    where.AND = [
+      ...(where.AND || []),
+      {
+        productVariant: {
+          product: {
+            marketplace: {
+              contains: String(marketplace).trim(),
+              mode: "insensitive",
+            },
+          },
+        },
       },
     ];
   }

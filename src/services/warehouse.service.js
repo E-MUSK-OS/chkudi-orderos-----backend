@@ -14,6 +14,7 @@ import {
 import prisma from "../config/prisma.js";
 
 import { getAllVariantIds } from "../repositories/productVariant.repository.js";
+import { syncMyntraCatalogAndWarehouseForUser } from "../utils/myntraInventorySync.js";
 
 // ======================================================
 // Create Warehouse
@@ -60,9 +61,9 @@ export const createWarehouseService = async (userId, data) => {
   //   isActive: data.isActive ?? true,
   //   userId,
   // });
-  return await prisma.$transaction(async (tx) => {
+  const warehouse = await prisma.$transaction(async (tx) => {
     const variants = await getAllVariantIds(userId, tx);
-    const warehouse = await createWarehouse(
+    const createdWarehouse = await createWarehouse(
       {
         ...data,
         isDefault: data.isDefault ?? false,
@@ -76,7 +77,7 @@ export const createWarehouseService = async (userId, data) => {
       await tx.productInventory.createMany({
         data: variants.map((variant) => ({
           productVariantId: variant.id,
-          warehouseId: warehouse.id,
+          warehouseId: createdWarehouse.id,
           userId,
 
           availableStock: 0,
@@ -88,8 +89,17 @@ export const createWarehouseService = async (userId, data) => {
         })),
       });
     }
-    return warehouse;
+    return createdWarehouse;
   });
+
+  if (warehouse?.id) {
+    await syncMyntraCatalogAndWarehouseForUser(userId, {
+      warehouseIds: [warehouse.id],
+      isAsync: true,
+    });
+  }
+
+  return warehouse;
 };
 
 // ======================================================
@@ -150,7 +160,16 @@ export const updateWarehouseService = async (id, userId, data) => {
 
   await updateWarehouse(id, data);
 
-  return await getWarehouseById(id, userId);
+  const updated = await getWarehouseById(id, userId);
+
+  if (updated?.id) {
+    await syncMyntraCatalogAndWarehouseForUser(userId, {
+      warehouseIds: [updated.id],
+      isAsync: true,
+    });
+  }
+
+  return updated;
 };
 
 // ======================================================

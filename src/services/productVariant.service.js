@@ -18,6 +18,10 @@ import prisma from "../config/prisma.js";
 // import { createInventoryService } from "./inventory.service.js";
 // import { getDefaultWarehouse } from "../repositories/warehouse.repository.js";
 import { getWarehousesByUserId } from "../repositories/warehouse.repository.js";
+import {
+  resolveMyntraSku,
+  syncMyntraCatalogAndWarehouseForUser,
+} from "../utils/myntraInventorySync.js";
 
 const extractVariantAttributes = (variantAttributes, productAttributes, sku, product) => {
   let color = "";
@@ -160,6 +164,7 @@ export const createProductVariantService = async (userId, data) => {
 
   const effectiveBarcode = data.generateBarcode ? data.generateBarcode.trim() : (product.generateBarcode || "No");
 
+  let syncedTargetWarehouses = [];
   const variant = await prisma.$transaction(async (tx) => {
     const created = await createProductVariant(
       {
@@ -210,6 +215,14 @@ export const createProductVariantService = async (userId, data) => {
     const targetWarehouses = hasCustomAllocations
       ? warehouses.filter((w) => allocationMap.has(w.id))
       : warehouses;
+    syncedTargetWarehouses = targetWarehouses.map((warehouse) => {
+      const custom = allocationMap.get(warehouse.id);
+      return {
+        warehouseId: warehouse.id,
+        warehouseCode: warehouse.warehouseCode || "WH1",
+        stock: custom ? custom.openingStock : (Number(product.openingStock) || 0),
+      };
+    });
 
     if (targetWarehouses.length > 0) {
       await tx.productInventory.createMany({
@@ -233,6 +246,19 @@ export const createProductVariantService = async (userId, data) => {
 
     return created;
   }, { maxWait: 10000, timeout: 20000 });
+
+  const createdMyntraSku = resolveMyntraSku(variant, product);
+  if (createdMyntraSku && syncedTargetWarehouses.length > 0) {
+    await syncMyntraCatalogAndWarehouseForUser(userId, {
+      warehouseIds: syncedTargetWarehouses.map((w) => w.warehouseId),
+      variantIds: [variant.id],
+      entries: syncedTargetWarehouses.map((w) => ({
+        skuCode: createdMyntraSku,
+        warehouseId: w.warehouseCode,
+        count: w.stock,
+      })),
+    });
+  }
 
   // Sync to AsinImport table
   const effectiveRackAddress = data.rackAddress !== undefined
@@ -404,6 +430,29 @@ export const updateProductVariantService = async (id, userId, data) => {
       });
     } catch (asinErr) {
       console.error("Failed to sync variant ASIN to AsinImport on variant update:", asinErr);
+    }
+  }
+
+  const updatedMyntraSku = resolveMyntraSku(updated, product);
+  if (updatedMyntraSku) {
+    const variantInvs = await prisma.productInventory.findMany({
+      where: { userId, productVariantId: updated.id },
+      select: {
+        warehouseId: true,
+        availableStock: true,
+        warehouse: { select: { warehouseCode: true } },
+      },
+    });
+    if (variantInvs.length > 0) {
+      await syncMyntraCatalogAndWarehouseForUser(userId, {
+        warehouseIds: variantInvs.map((inv) => inv.warehouseId),
+        variantIds: [updated.id],
+        entries: variantInvs.map((inv) => ({
+          skuCode: updatedMyntraSku,
+          warehouseId: inv.warehouse?.warehouseCode || "WH1",
+          count: inv.availableStock ?? 0,
+        })),
+      });
     }
   }
 
