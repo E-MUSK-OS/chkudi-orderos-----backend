@@ -58,6 +58,9 @@ export function validateUpdateExcelHeaders(buffer, { profile, sectionId, selecte
     : [idHeader, ...fieldsList, ...fixedFields];
 
   const allowed = new Set(expectedList.map(normalizeTemplateHeader));
+  if (sectionId === "product-rack-address" || sectionId === "material-rack-address") {
+    allowed.add(normalizeTemplateHeader("Variant SKU"));
+  }
 
   let workbook;
   try {
