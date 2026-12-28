@@ -85,6 +85,9 @@ model User {
   warehouses                Warehouse[]
   webstores                 Webstore[]
   marketplacePolicies       MarketplacePolicy[]
+  marketplaceProductCategories MarketplaceProductCategory[]
+  uploadMappings            UploadMapping[]
+  courierExpenses           CourierExpense[]
   amazonAnalytics           AmazonAnalytics[]
   amazonAnalyticsHistory    AmazonAnalyticsHistory[]
   amazonAnalyticsSetting    AmazonAnalyticsSetting?
@@ -2382,6 +2385,7 @@ model Webstore {
   user                         User        @relation(fields: [userId], references: [id], onDelete: Cascade)
   parentWebstore               Webstore?   @relation("WebstoreParentChild", fields: [parentWebstoreId], references: [id], onDelete: SetNull)
   childWebstores               Webstore[]  @relation("WebstoreParentChild")
+  uploadMappings               UploadMapping[]
 
   @@unique([userId, storeName])
   @@index([userId])
@@ -2446,6 +2450,70 @@ model MarketplacePolicy {
   @@index([userId])
   @@index([marketPlaceInfoId])
   @@index([marketplaceName])
+}
+
+model MarketplaceProductCategory {
+  id                      String   @id @default(cuid())
+  userId                  String
+  marketplaceName         String
+  marketplaceCategoryName String
+  productCategory         String
+  createdAt               DateTime @default(now())
+  updatedAt               DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, marketplaceName])
+}
+
+model UploadMapping {
+  id                         String   @id @default(cuid())
+  userId                     String
+  webstoreId                 String
+  channelName                String
+  webStore                   String
+  marketplaceSubSku          String
+  productSkus                String
+  quantity                   Int      @default(1)
+  isCombo                    Boolean  @default(false)
+  addDate                    DateTime @default(now())
+  salesRate                  Float    @default(0)
+  wrongOrDefectiveReturnPrice Float   @default(0)
+  status                     String   @default("Live")
+  createdAt                  DateTime @default(now())
+  updatedAt                  DateTime @updatedAt
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  webstore Webstore @relation(fields: [webstoreId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, webstoreId, marketplaceSubSku])
+  @@index([userId])
+  @@index([webstoreId])
+  @@index([marketplaceSubSku])
+}
+
+model CourierExpense {
+  id             String   @id @default(cuid())
+  userId         String
+  date           DateTime @default(now())
+  courierPartner String
+  orderNo        String
+  invoiceNo      String?
+  trackingNo     String?
+  weight         Float    @default(0)
+  amount         Float    @default(0)
+  mode           String   @default("Manual")
+  preparedBy     String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([userId, date])
+  @@index([userId, courierPartner])
+  @@index([orderNo])
 }
 
 model SalesInvoice {

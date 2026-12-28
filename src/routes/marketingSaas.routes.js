@@ -4,6 +4,7 @@ import https from "https";
 import { Router } from "express";
 import prisma from "../config/prisma.js";
 import { verifyAccessToken } from "../utils/jwt.js";
+import { resolveWorkspaceSuperAdminId } from "../utils/workspace.js";
 
 const router = Router();
 
@@ -34,7 +35,7 @@ function getCookieOptions(req) {
   };
 }
 
-function resolveOrderOsUserId(req) {
+async function resolveOrderOsUserId(req) {
   try {
     const authHeader = req.headers.authorization;
     const headerToken =
@@ -44,7 +45,29 @@ function resolveOrderOsUserId(req) {
     const token = headerToken || req.cookies?.accessToken || null;
     if (!token) return null;
     const decoded = verifyAccessToken(token);
-    return decoded?.id || null;
+    if (!decoded?.id) return null;
+
+    const user = await prisma.user.findUnique({
+      where: { id: decoded.id },
+      select: {
+        id: true,
+        role: true,
+        createdById: true,
+        userMapping: {
+          select: {
+            superAdminId: true,
+            admin: {
+              select: {
+                id: true,
+                role: true,
+                userMapping: { select: { superAdminId: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    return resolveWorkspaceSuperAdminId(user) || decoded.id;
   } catch {
     return null;
   }
@@ -273,7 +296,7 @@ function forwardToMarketingSaas(req, targetUrl, headers, jsonBodyBuffer) {
 
 router.post("/auth/logout", async (req, res, next) => {
   try {
-    const orderOsUserId = resolveOrderOsUserId(req);
+    const orderOsUserId = await resolveOrderOsUserId(req);
     if (orderOsUserId) {
       await deleteConnectionForUser(orderOsUserId);
     }
@@ -289,7 +312,7 @@ router.use(async (req, res) => {
   const subPath = req.url.replace(/^\/+/, "");
   const targetBase = getTargetBaseUrl();
   const targetUrl = `${targetBase}/${subPath}`;
-  const orderOsUserId = resolveOrderOsUserId(req);
+  const orderOsUserId = await resolveOrderOsUserId(req);
 
   const headers = {};
   if (req.headers["content-type"]) {

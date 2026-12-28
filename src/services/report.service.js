@@ -15,6 +15,7 @@ import {
   getSalesAccountReportRepo,
   getCustomReportRepo,
 } from "../repositories/accountReport.repository.js";
+import { getPlaAnalysisReportRepo } from "../repositories/promotionReport.repository.js";
 
 export const getAmazonReportService = async (userId, filters) => {
   return getAmazonReportRepo(userId, filters);
@@ -55,3 +56,6 @@ export const getProductRateReportService = async (userId, filters) =>
 
 export const getCustomReportService = async (userId, filters) =>
   getCustomReportRepo(userId, filters);
+
+export const getPlaAnalysisReportService = async (userId, filters) =>
+  getPlaAnalysisReportRepo(userId, filters);

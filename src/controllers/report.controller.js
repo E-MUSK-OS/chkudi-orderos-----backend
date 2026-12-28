@@ -12,6 +12,7 @@ import {
   getSalesStockForecastingService,
   getProductRateReportService,
   getCustomReportService,
+  getPlaAnalysisReportService,
 } from "../services/report.service.js";
 
 export const getAmazonReport = async (req, res, next) => {
@@ -129,6 +130,15 @@ export const getProductRateReport = async (req, res, next) => {
 export const getCustomReport = async (req, res, next) => {
   try {
     const data = await getCustomReportService(req.user.id, req.query);
+    res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const getPlaAnalysisReport = async (req, res, next) => {
+  try {
+    const data = await getPlaAnalysisReportService(req.user.id, req.query);
     res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);

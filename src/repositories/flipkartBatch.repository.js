@@ -428,7 +428,16 @@ export const deleteExpiredFlipkartProcessBatches = async () => {
       candidateDirs.add(path.dirname(batch.shippingLabelsPdfPath));
     }
 
+    let flipkartRootDir = null;
+    try {
+      flipkartRootDir = getFlipkartBatchRootDir();
+    } catch (e) { }
+
     for (const dir of candidateDirs) {
+      if (!isSafeBatchSubdir(dir, batch.id, flipkartRootDir, "flipkart-batches")) {
+        console.warn(`[FlipkartBatch Cleanup] Skipped unsafe directory target for batch ${batch.id}:`, dir);
+        continue;
+      }
       try {
         if (fs.existsSync(dir)) {
           fs.rmSync(dir, { recursive: true, force: true });
@@ -521,7 +530,16 @@ export const deleteFlipkartBatch = async (userId, batchId) => {
     candidateDirs.add(path.dirname(batch.shippingLabelsPdfPath));
   }
 
+  let flipkartRootDir = null;
+  try {
+    flipkartRootDir = getFlipkartBatchRootDir();
+  } catch (e) { }
+
   for (const dir of candidateDirs) {
+    if (!isSafeBatchSubdir(dir, batch.id, flipkartRootDir, "flipkart-batches")) {
+      console.warn(`[FlipkartBatch Cleanup] Skipped unsafe directory target for batch ${batch.id}:`, dir);
+      continue;
+    }
     try {
       if (fs.existsSync(dir)) {
         fs.rmSync(dir, { recursive: true, force: true });
@@ -545,3 +563,56 @@ export const deleteFlipkartBatch = async (userId, batchId) => {
     deletedOrdersCount: deletedOrdersResult?.count || 0,
   };
 };
+
+export function isSafeBatchSubdir(
+  dirPath,
+  batchId,
+  rootDir,
+  batchFolderName = "flipkart-batches",
+  cwd = process.cwd()
+) {
+  if (!dirPath || typeof dirPath !== "string") return false;
+  if (!batchId || typeof batchId !== "string" || !batchId.trim()) return false;
+
+  const trimmed = dirPath.trim();
+  if (!trimmed || trimmed === "." || trimmed === "..") return false;
+
+  const resolvedCwd = path.resolve(cwd);
+  const resolvedTarget = path.resolve(resolvedCwd, trimmed);
+  const parsedTarget = path.parse(resolvedTarget);
+
+  if (resolvedTarget === parsedTarget.root) return false;
+
+  const normalize = (p) => (process.platform === "win32" ? p.toLowerCase() : p);
+  const targetNorm = normalize(resolvedTarget);
+  const cwdNorm = normalize(resolvedCwd);
+
+  if (cwdNorm === targetNorm) return false;
+  const targetWithSep = targetNorm.endsWith(path.sep) ? targetNorm : targetNorm + path.sep;
+  if (cwdNorm.startsWith(targetWithSep)) return false;
+
+  const isStrictSubdir = (parentDir, childNorm) => {
+    if (!parentDir || typeof parentDir !== "string") return false;
+    const parentResolved = path.resolve(resolvedCwd, parentDir);
+    const parentNorm = normalize(parentResolved);
+    if (parentNorm === childNorm) return false;
+    const parentWithSep = parentNorm.endsWith(path.sep) ? parentNorm : parentNorm + path.sep;
+    return childNorm.startsWith(parentWithSep);
+  };
+
+  const localUploadsRoot = path.join(resolvedCwd, "public", "uploads", batchFolderName);
+  if (rootDir && normalize(path.resolve(resolvedCwd, rootDir)) === targetNorm) return false;
+  if (normalize(localUploadsRoot) === targetNorm) return false;
+
+  const legacyWinRoot = `D:${path.sep}${batchFolderName}`;
+  if (
+    isStrictSubdir(rootDir, targetNorm) ||
+    isStrictSubdir(localUploadsRoot, targetNorm) ||
+    isStrictSubdir(legacyWinRoot, targetNorm) ||
+    path.basename(resolvedTarget) === batchId
+  ) {
+    return true;
+  }
+
+  return false;
+}

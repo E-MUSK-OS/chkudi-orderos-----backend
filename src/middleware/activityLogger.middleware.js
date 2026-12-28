@@ -81,6 +81,9 @@ const MODULE_LABELS = {
   dictionary: "Dictionary",
   "marketplace-policies": "Marketplace Policy",
   "seller-discounts": "Seller Discount",
+  "marketplace-product-categories": "Marketplace - Product Category",
+  "upload-mappings": "Upload Mapping",
+  "courier-expenses": "Courier Expense",
   "production-targets": "Production Target",
   "stock-transfer-orders": "Stock Transfer Order",
 };
@@ -109,6 +112,24 @@ const RAW_SQL_ROUTES = [
     pattern: /^\/seller-discounts(?:\/([^/]+))?(?:\/|$)/i,
     table: "SellerDiscount",
     module: "Seller Discount",
+    idGroup: 1,
+  },
+  {
+    pattern: /^\/marketplace-product-categories(?:\/([^/]+))?(?:\/|$)/i,
+    table: "MarketplaceProductCategory",
+    module: "Marketplace - Product Category",
+    idGroup: 1,
+  },
+  {
+    pattern: /^\/upload-mappings(?:\/([^/]+))?(?:\/|$)/i,
+    table: "UploadMapping",
+    module: "Upload Mapping",
+    idGroup: 1,
+  },
+  {
+    pattern: /^\/courier-expenses(?:\/([^/]+))?(?:\/|$)/i,
+    table: "CourierExpense",
+    module: "Courier Expense",
     idGroup: 1,
   },
   {

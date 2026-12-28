@@ -14,6 +14,7 @@ import {
   getSalesStockForecastingReport,
   getProductRateReport,
   getCustomReport,
+  getPlaAnalysisReport,
 } from "../controllers/report.controller.js";
 
 const router = express.Router();
@@ -31,5 +32,6 @@ router.get("/account/sales-report", verifyJWT, getSalesAccountReport);
 router.get("/sales/stock-forecasting", verifyJWT, getSalesStockForecastingReport);
 router.get("/sales/product-sales-rate", verifyJWT, getProductRateReport);
 router.get("/custom", verifyJWT, getCustomReport);
+router.get("/promotion/pla-analysis", verifyJWT, getPlaAnalysisReport);
 
 export default router;
