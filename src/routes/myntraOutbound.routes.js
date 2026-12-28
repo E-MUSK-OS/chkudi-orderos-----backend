@@ -10,7 +10,8 @@ import {
 
 const router = express.Router();
 
-router.use(verifyMyntraWebhookAuth);
+router.use("/storefront", verifyMyntraWebhookAuth);
+router.use("/failureinventory", verifyMyntraWebhookAuth);
 
 // 1. Download Invoice: {{seller-domain}}/storefront/v4/packet/downloadinvoice/:packetId
 //    (Mounted BEFORE /storefront/v4/packet/:packetId/:eventType)
