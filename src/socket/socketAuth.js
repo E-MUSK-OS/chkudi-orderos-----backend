@@ -110,6 +110,7 @@ export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
       "support:navigate",
       "support:scroll",
       "support:input",
+      "support:click",
     ]) {
       socket.on(evt, (payload) => {
         if (!authedUserId || !socket.data.isImpersonation) return;

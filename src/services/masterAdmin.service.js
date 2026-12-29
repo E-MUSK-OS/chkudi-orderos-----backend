@@ -800,15 +800,27 @@ export const getSuperAdminDetailsService = async (id) => {
 
 export const impersonateSuperAdminService = async (
   masterAdminUser,
-  targetSuperAdminId
+  targetUserId
 ) => {
-  const target = await findSuperAdminOrThrow(targetSuperAdminId);
+  const target = await prisma.user.findUnique({ where: { id: targetUserId } });
+  if (!target || target.role === "MASTER_ADMIN") {
+    throw new AppError("Target user not found.", 404);
+  }
 
   if (!target.isActive) {
-    throw new AppError("Cannot impersonate an inactive SuperAdmin.", 400);
+    throw new AppError("Cannot impersonate an inactive user.", 400);
   }
   if (target.isLocked) {
-    throw new AppError("Cannot impersonate a locked SuperAdmin.", 400);
+    throw new AppError("Cannot impersonate a locked user.", 400);
+  }
+
+  let workspaceId = target.id;
+  if (!SUPERADMIN_ROLES.includes(target.role)) {
+    const mapping = await prisma.adminUserMapping.findFirst({
+      where: { userId: target.id },
+      select: { superAdminId: true },
+    });
+    if (mapping?.superAdminId) workspaceId = mapping.superAdminId;
   }
 
   const accessToken = generateAccessToken(
@@ -826,14 +838,14 @@ export const impersonateSuperAdminService = async (
   await prisma.userActivityLog
     .create({
       data: {
-        workspaceId: target.id,
+        workspaceId,
         userId: masterAdminUser.actualId || masterAdminUser.id,
         userName: masterAdminUser.fullName || "NetuOrderOS",
         userEmail: masterAdminUser.email,
         userRole: "MASTER_ADMIN",
         action: "IMPERSONATE",
         module: "MasterAdmin",
-        description: `Master Admin logged in as ${target.fullName} (${target.email}) for support.`,
+        description: `Master Admin logged in as ${target.fullName} (${target.email}, ${target.role}) for support.`,
         method: "POST",
         path: `/api/v1/master-admin/superadmins/${target.id}/impersonate`,
       },

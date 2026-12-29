@@ -228,7 +228,7 @@ export const approveSuperAdminController = async (req, res, next) => {
 
 export const getSupportStatusController = async (req, res, next) => {
   try {
-    const status = getSupportSessionStatus(req.workspaceId || req.user?.id);
+    const status = getSupportSessionStatus(req.user?.id || req.workspaceId);
     res.json({ success: true, data: status });
   } catch (err) {
     next(err);
