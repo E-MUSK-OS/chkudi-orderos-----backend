@@ -74,6 +74,7 @@ export const socketAuthMiddleware = (socket, next) => {
     }
 
     socket.data.userId = decoded.id;
+    socket.data.isImpersonation = Boolean(decoded.isImpersonation);
     return next();
   } catch {
     return next(new Error("Unauthorized: invalid or expired token"));
@@ -104,7 +105,22 @@ export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
       socket.join(`user:${authedUserId}`);
     });
 
+    for (const evt of [
+      "support:cursor",
+      "support:navigate",
+      "support:scroll",
+      "support:input",
+    ]) {
+      socket.on(evt, (payload) => {
+        if (!authedUserId || !socket.data.isImpersonation) return;
+        socket.to(`user:${authedUserId}`).emit(evt, payload);
+      });
+    }
+
     socket.on("disconnect", (reason) => {
+      if (authedUserId && socket.data.isImpersonation) {
+        socket.to(`user:${authedUserId}`).emit("support:cursor", { active: false });
+      }
       console.log("🔴 Socket disconnected:", socket.id, reason);
     });
   });
