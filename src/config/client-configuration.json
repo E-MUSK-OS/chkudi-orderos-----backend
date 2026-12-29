@@ -436,6 +436,7 @@
   "createdById": "cmr4u027v0002jp04z1g0ka81",
   "updatedById": "cmr4u027v0002jp04z1g0ka81",
   "createdAt": "2026-11-02T04:55:49.811Z",
-  "updatedAt": "2026-12-22T11:32:36.513Z",
-  "dropdownManagementMode": "SETTING_MASTERS"
+  "updatedAt": "2026-12-29T07:37:36.045Z",
+  "dropdownManagementMode": "SETTING_MASTERS",
+  "isDefault": false
 }

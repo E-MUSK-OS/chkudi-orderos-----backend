@@ -262,6 +262,8 @@ const ROUTE_PREFIX_TO_PERMISSION = [
   ["/api/v1/sales-invoices", "sales/sales-invoice"],
   ["/api/v1/sales-credit-notes", "offline-sales/credit-note"],
   ["/api/v1/purchase-orders", "purchase/finish-goods/order"],
+  ["/api/v1/purchase-indents", "purchase/indent"],
+  ["/api/v1/purchase-indrafts", "purchase/finish-goods/indraft"],
   ["/api/v1/purchase-challans", "purchase/finish-goods/challan"],
   ["/api/v1/purchase-invoices", "purchase/finish-goods/invoice"],
   ["/api/v1/purchase-debit-notes", "purchase/finish-goods/debit-note"],

@@ -9,6 +9,7 @@ import routes from "./routes/index.routes.js";
 import myntraOutboundRoutes from "./routes/myntraOutbound.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import { activityLoggerMiddleware } from "./middleware/activityLogger.middleware.js";
+import { mountSwagger } from "./config/swagger.js";
 import "./crons/sheetDraft.cron.js";
 import "./crons/amazonOrder.cron.js";
 import "./crons/flipkartOrder.cron.js";
@@ -109,6 +110,8 @@ app.get("/", (req, res) => {
     message: "Chkudi OrderOS Backend Running",
   });
 });
+
+mountSwagger(app, routes, [myntraOutboundRoutes]);
 
 app.use("/api/v1", activityLoggerMiddleware, routes);
 app.use("/", myntraOutboundRoutes);
