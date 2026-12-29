@@ -1,4 +1,5 @@
 import express from "express";
+import multer from "multer";
 import { verifyJWT } from "../middleware/auth.middleware.js";
 import {
   getAmazonReport,
@@ -15,9 +16,23 @@ import {
   getProductRateReport,
   getCustomReport,
   getPlaAnalysisReport,
+  getReturnSummaryReport,
+  getReturnAnalysisReport,
+  exportReturnAnalysisExcel,
+  exportReturnSummaryExcel,
+  downloadReturnClaimTemplate,
+  uploadReturnClaimTemplate,
+  getPurchaseAnalysis,
+  exportPurchaseAnalysisExcel,
+  exportReceivedChallansExcel,
+  getProductMappingDetails,
+  exportProductMappingDetailsExcel,
+  updateProductMappingDetail,
+  deleteProductMappingDetail,
 } from "../controllers/report.controller.js";
 
 const router = express.Router();
+const upload = multer({ storage: multer.memoryStorage() });
 
 router.get("/amazon", verifyJWT, getAmazonReport);
 router.get("/account/remuneration-salary", verifyJWT, getRemunerationSalaryReport);
@@ -33,5 +48,18 @@ router.get("/sales/stock-forecasting", verifyJWT, getSalesStockForecastingReport
 router.get("/sales/product-sales-rate", verifyJWT, getProductRateReport);
 router.get("/custom", verifyJWT, getCustomReport);
 router.get("/promotion/pla-analysis", verifyJWT, getPlaAnalysisReport);
+router.get("/return/summary", verifyJWT, getReturnSummaryReport);
+router.get("/return/analysis", verifyJWT, getReturnAnalysisReport);
+router.get("/return/analysis/export", verifyJWT, exportReturnAnalysisExcel);
+router.get("/return/summary/export", verifyJWT, exportReturnSummaryExcel);
+router.get("/return/claim-template", verifyJWT, downloadReturnClaimTemplate);
+router.post("/return/claim-template", verifyJWT, upload.single("file"), uploadReturnClaimTemplate);
+router.get("/purchase/analysis", verifyJWT, getPurchaseAnalysis);
+router.get("/purchase/analysis/export", verifyJWT, exportPurchaseAnalysisExcel);
+router.get("/purchase/received-challans/export", verifyJWT, exportReceivedChallansExcel);
+router.get("/purchase/product-mapping", verifyJWT, getProductMappingDetails);
+router.get("/purchase/product-mapping/export", verifyJWT, exportProductMappingDetailsExcel);
+router.patch("/purchase/product-mapping/:id", verifyJWT, updateProductMappingDetail);
+router.delete("/purchase/product-mapping/:id", verifyJWT, deleteProductMappingDetail);
 
 export default router;

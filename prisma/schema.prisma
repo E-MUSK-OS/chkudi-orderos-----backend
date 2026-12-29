@@ -112,6 +112,7 @@ model User {
   myntraOrders              MyntraOrder[]
   myntraPicklists           MyntraPicklist[]
   myntraReturns             MyntraReturn[]
+  marketplaceReturns        MarketplaceReturn[]
   myntraImports             MyntraImport[]
   flipkartImports           FlipkartImport[]
   companyEntities           Company[]                 @relation("UserCompanyEntities")
@@ -166,6 +167,53 @@ model UserSession {
 
   @@index([userId, revokedAt])
   @@index([expiresAt])
+}
+
+model MarketplaceReturn {
+  id                  String    @id @default(cuid())
+  userId              String
+  marketplaceId       String?
+  marketplaceName     String    @db.VarChar(120)
+  webstoreId          String?
+  webstoreName        String?   @db.VarChar(180)
+  orderNo             String    @db.VarChar(120)
+  orderDate           DateTime?
+  channelOrderId      String?   @db.VarChar(120)
+  returnId            String?   @db.VarChar(120)
+  returnDate          DateTime
+  returnType          String    @default("BUYER_RETURN") @db.VarChar(60)
+  status              String    @default("RECEIVED") @db.VarChar(60)
+  fwdCourierPartner   String?   @db.VarChar(150)
+  fwdTrackingNo       String?   @db.VarChar(150)
+  marketplaceSku      String?   @db.VarChar(180)
+  productSku          String    @db.VarChar(180)
+  productName         String?   @db.VarChar(255)
+  category            String?   @db.VarChar(150)
+  transferIn          String?   @default("Inventory") @db.VarChar(100)
+  reason              String?   @db.VarChar(255)
+  damagedQty          Int       @default(0)
+  undamagedQty        Int       @default(0)
+  returnQty           Int       @default(1)
+  returnAmount        Float     @default(0)
+  state               String?   @db.VarChar(120)
+  companyName         String?   @db.VarChar(180)
+  isWarehouseReturn   Boolean   @default(false)
+  claimStatus         String?   @db.VarChar(60)
+  claimRemarks        String?
+  claimUpdatedAt      DateTime?
+  rawPayload          Json?
+  user                User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  @@index([userId])
+  @@index([marketplaceName])
+  @@index([webstoreName])
+  @@index([returnDate])
+  @@index([productSku])
+  @@index([returnType])
+  @@index([state])
+  @@map("Marketplace_Returns")
 }
 
 model RememberMeToken {
