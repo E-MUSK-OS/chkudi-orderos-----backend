@@ -68,6 +68,8 @@ export const signupService = async ({
     email: normalizedEmail,
     username,
     password: hashedPassword,
+    role: "SUPERADMIN",
+    isActive: false,
   });
 
   return {
@@ -90,6 +92,11 @@ export const loginService = async ({ email, password, remember = false, req = nu
   }
 
   if (!user.isActive) {
+    if (user.role === "SUPERADMIN" && !user.isLocked) {
+      throw new Error(
+        "Your account is pending Master Admin approval. You will receive an email once approved."
+      );
+    }
     throw new Error("Account is inactive");
   }
 
@@ -183,6 +190,11 @@ export const verifyLoginOtpService = async ({
   }
 
   if (!user.isActive) {
+    if (user.role === "SUPERADMIN" && !user.isLocked) {
+      throw new Error(
+        "Your account is pending Master Admin approval. You will receive an email once approved."
+      );
+    }
     throw new Error("Account is inactive");
   }
 

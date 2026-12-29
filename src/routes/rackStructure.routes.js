@@ -3,6 +3,7 @@ import { verifyJWT } from "../middleware/auth.middleware.js";
 import { requirePermission } from "../middleware/permission.middleware.js";
 import excelUpload from "../middleware/excelUpload.middleware.js";
 import {
+  bulkDeleteRackStructuresController,
   createRackStructureController,
   deleteRackStructureController,
   downloadBlankRackTemplateController,
@@ -34,6 +35,12 @@ router.post(
   requirePermission(RESOURCE_ID, "create"),
   excelUpload.single("file"),
   importRackStructuresExcelController
+);
+
+router.post(
+  "/bulk-delete",
+  requirePermission(RESOURCE_ID, "delete"),
+  bulkDeleteRackStructuresController
 );
 
 router

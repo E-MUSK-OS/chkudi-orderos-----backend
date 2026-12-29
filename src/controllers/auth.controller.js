@@ -73,6 +73,7 @@ export const signup = async (req, res) => {
 const loginErrors = new Set([
   "Invalid email or password",
   "Account is inactive",
+  "Your account is pending Master Admin approval. You will receive an email once approved.",
   "Your account has been locked by NetuTechno.",
   "Login verification session expired. Please login again.",
   "Invalid OTP",

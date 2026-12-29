@@ -215,7 +215,9 @@ export const getCountSessionsReportService = async (
   }
   if (endDate) {
     const end = new Date(endDate);
-    end.setHours(23, 59, 59, 999);
+    if (!String(endDate).includes("T")) {
+      end.setHours(23, 59, 59, 999);
+    }
     params.push(end);
     conditions.push(`s."startedAt" <= $${params.length}`);
   }

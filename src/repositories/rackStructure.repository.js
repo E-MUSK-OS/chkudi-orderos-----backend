@@ -1,4 +1,5 @@
 import prisma from "../config/prisma.js";
+import { getIO } from "../socket/socket.js";
 
 const toNum = (val, fallback = 0) => {
   const n = Number(val);
@@ -7,39 +8,119 @@ const toNum = (val, fallback = 0) => {
 
 const normalizeRackKey = (val) => String(val || "").trim().toLowerCase();
 
+const emitRackMasterSync = (userId, payload = {}) => {
+  try {
+    const eventPayload = {
+      ...payload,
+      field: "rackaddress",
+      timestamp: Date.now(),
+    };
+    if (userId) {
+      getIO().to(`user:${userId}`).emit("setting_masters:updated", eventPayload);
+    } else {
+      getIO().emit("setting_masters:updated", eventPayload);
+    }
+  } catch (err) {
+    console.debug("[RackStructure] Socket emit skipped:", err?.message);
+  }
+};
+
+async function removeSettingMasterRackOptions(userId, rackAddresses = []) {
+  const cleaned = Array.from(
+    new Set(
+      (Array.isArray(rackAddresses) ? rackAddresses : [rackAddresses])
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    )
+  );
+  if (!cleaned.length) return;
+
+  try {
+    const orConditions = cleaned.flatMap((addr) => [
+      { value: { equals: addr, mode: "insensitive" } },
+      { label: { equals: addr, mode: "insensitive" } },
+    ]);
+    await prisma.dropdownOption.deleteMany({
+      where: {
+        userId,
+        field: { in: ["rackaddress", "rack"], mode: "insensitive" },
+        OR: orConditions,
+      },
+    });
+  } catch (err) {
+    console.debug("[RackStructure] SettingMasters delete sync skipped:", err?.message);
+  }
+}
+
 /**
- * Ensure any active rack options in SettingMasters (DropdownOption field "rackaddress" or "rack")
- * exist in RackStructure with default capacity 0 if not already present.
+ * Keep RackStructure and SettingMasters DropdownOption ("rackaddress") in two-way sync:
+ * 1. Remove stale DropdownOptions whose RackStructure was soft-deleted (isDeleted: true).
+ * 2. Create RackStructure rows (capacity 0) for active DropdownOptions missing from RackStructure.
+ * 3. Create DropdownOptions for active RackStructure rows missing from SettingMasters.
  */
 export async function syncSettingMasterRacks(userId) {
-  const [masterRacks, existingRacks] = await Promise.all([
+  const [masterRacks, allRackStructures] = await Promise.all([
     prisma.dropdownOption.findMany({
       where: {
         userId,
-        field: { in: ["rackaddress", "rack"] },
-        isActive: true,
+        field: { in: ["rackaddress", "rack"], mode: "insensitive" },
       },
-      select: { value: true, label: true },
+      select: { id: true, value: true, label: true, isActive: true },
     }),
     prisma.rackStructure.findMany({
       where: { userId },
-      select: { rackAddress: true, code: true },
+      select: { id: true, rackAddress: true, code: true, isDeleted: true },
     }),
   ]);
 
-  if (!masterRacks.length) return;
+  const activeRackKeys = new Set();
+  const deletedRackKeys = new Set();
+  let maxCode = 0;
 
-  const existingKeys = new Set(existingRacks.map((r) => normalizeRackKey(r.rackAddress)));
-  let maxCode = existingRacks.reduce((max, r) => Math.max(max, Number(r.code) || 0), 0);
+  for (const r of allRackStructures) {
+    maxCode = Math.max(maxCode, Number(r.code) || 0);
+    const key = normalizeRackKey(r.rackAddress);
+    if (!key) continue;
+    if (r.isDeleted) {
+      deletedRackKeys.add(key);
+    } else {
+      activeRackKeys.add(key);
+    }
+  }
 
-  const toCreate = [];
+  // 1. Clean up stale DropdownOptions that were deleted in RackStructure
+  const staleOptionIds = [];
+  const activeMasterKeys = new Set();
   for (const opt of masterRacks) {
+    if (opt.label === "__DELETED__") continue;
+    const addr = String(opt.value || opt.label || "").trim();
+    const key = normalizeRackKey(addr);
+    if (!key) continue;
+
+    if (deletedRackKeys.has(key) && !activeRackKeys.has(key)) {
+      staleOptionIds.push(opt.id);
+    } else if (opt.isActive !== false) {
+      activeMasterKeys.add(key);
+    }
+  }
+
+  if (staleOptionIds.length > 0) {
+    await prisma.dropdownOption.deleteMany({
+      where: { id: { in: staleOptionIds } },
+    });
+  }
+
+  // 2. Create RackStructure for active SettingMasters options not in RackStructure
+  const toCreateRacks = [];
+  for (const opt of masterRacks) {
+    if (opt.label === "__DELETED__" || opt.isActive === false) continue;
     const rackAddress = String(opt.value || opt.label || "").trim();
     const key = normalizeRackKey(rackAddress);
-    if (!key || existingKeys.has(key)) continue;
-    existingKeys.add(key);
+    if (!key || activeRackKeys.has(key) || deletedRackKeys.has(key)) continue;
+
+    activeRackKeys.add(key);
     maxCode += 1;
-    toCreate.push({
+    toCreateRacks.push({
       userId,
       code: maxCode,
       rackAddress,
@@ -47,10 +128,20 @@ export async function syncSettingMasterRacks(userId) {
     });
   }
 
-  if (toCreate.length > 0) {
+  if (toCreateRacks.length > 0) {
     await prisma.rackStructure.createMany({
-      data: toCreate,
+      data: toCreateRacks,
     });
+  }
+
+  // 3. Create DropdownOption for active RackStructure rows missing from SettingMasters
+  for (const r of allRackStructures) {
+    if (r.isDeleted) continue;
+    const addr = String(r.rackAddress || "").trim();
+    const key = normalizeRackKey(addr);
+    if (!key || activeMasterKeys.has(key)) continue;
+    activeMasterKeys.add(key);
+    await ensureSettingMasterRackOption(userId, addr);
   }
 }
 
@@ -225,17 +316,38 @@ export async function createRackStructure(userId, payload) {
     throw err;
   }
 
-  const nextCode = await getNextRackStructureCode(userId);
-  const created = await prisma.rackStructure.create({
-    data: {
+  const softDeleted = await prisma.rackStructure.findFirst({
+    where: {
       userId,
-      code: nextCode,
-      rackAddress,
-      capacity,
+      isDeleted: true,
+      rackAddress: { equals: rackAddress, mode: "insensitive" },
     },
   });
 
+  let created;
+  if (softDeleted) {
+    created = await prisma.rackStructure.update({
+      where: { id: softDeleted.id },
+      data: {
+        rackAddress,
+        capacity,
+        isDeleted: false,
+      },
+    });
+  } else {
+    const nextCode = await getNextRackStructureCode(userId);
+    created = await prisma.rackStructure.create({
+      data: {
+        userId,
+        code: nextCode,
+        rackAddress,
+        capacity,
+      },
+    });
+  }
+
   await ensureSettingMasterRackOption(userId, rackAddress);
+  emitRackMasterSync(userId, { action: "create", value: rackAddress });
 
   const storedMap = await getStoredUnitsByRackMap(userId);
   const storedUnits = storedMap.get(normalizeRackKey(created.rackAddress)) || 0;
@@ -286,7 +398,15 @@ export async function updateRackStructure(userId, id, payload) {
     },
   });
 
+  if (existing.rackAddress !== rackAddress) {
+    await removeSettingMasterRackOptions(userId, [existing.rackAddress]);
+  }
   await ensureSettingMasterRackOption(userId, rackAddress);
+  emitRackMasterSync(userId, {
+    action: "update",
+    oldValue: existing.rackAddress,
+    newValue: rackAddress,
+  });
 
   const storedMap = await getStoredUnitsByRackMap(userId);
   const storedUnits = storedMap.get(normalizeRackKey(updated.rackAddress)) || 0;
@@ -304,10 +424,184 @@ export async function deleteRackStructure(userId, id) {
   });
   if (!existing) return null;
 
-  return prisma.rackStructure.update({
+  const deleted = await prisma.rackStructure.update({
     where: { id },
     data: { isDeleted: true },
   });
+
+  await removeSettingMasterRackOptions(userId, [existing.rackAddress]);
+  emitRackMasterSync(userId, { action: "delete", value: existing.rackAddress });
+
+  return deleted;
+}
+
+export async function bulkDeleteRackStructures(userId, ids = []) {
+  const cleanIds = Array.from(
+    new Set(
+      (Array.isArray(ids) ? ids : [])
+        .map((id) => String(id || "").trim())
+        .filter(Boolean)
+    )
+  );
+
+  if (!cleanIds.length) {
+    return { deletedCount: 0 };
+  }
+
+  const toDelete = await prisma.rackStructure.findMany({
+    where: {
+      userId,
+      isDeleted: false,
+      id: { in: cleanIds },
+    },
+    select: { id: true, rackAddress: true },
+  });
+
+  if (!toDelete.length) {
+    return { deletedCount: 0 };
+  }
+
+  const result = await prisma.rackStructure.updateMany({
+    where: {
+      userId,
+      isDeleted: false,
+      id: { in: toDelete.map((r) => r.id) },
+    },
+    data: { isDeleted: true },
+  });
+
+  await removeSettingMasterRackOptions(
+    userId,
+    toDelete.map((r) => r.rackAddress)
+  );
+  emitRackMasterSync(userId, { action: "delete" });
+
+  return { deletedCount: result.count };
+}
+
+export async function upsertRackStructureFromSettingMaster(userId, rackAddress) {
+  const trimmed = String(rackAddress || "").trim();
+  if (!trimmed) return null;
+
+  const active = await prisma.rackStructure.findFirst({
+    where: {
+      userId,
+      isDeleted: false,
+      rackAddress: { equals: trimmed, mode: "insensitive" },
+    },
+  });
+  if (active) return active;
+
+  const softDeleted = await prisma.rackStructure.findFirst({
+    where: {
+      userId,
+      isDeleted: true,
+      rackAddress: { equals: trimmed, mode: "insensitive" },
+    },
+  });
+  if (softDeleted) {
+    return prisma.rackStructure.update({
+      where: { id: softDeleted.id },
+      data: { rackAddress: trimmed, isDeleted: false },
+    });
+  }
+
+  const nextCode = await getNextRackStructureCode(userId);
+  return prisma.rackStructure.create({
+    data: {
+      userId,
+      code: nextCode,
+      rackAddress: trimmed,
+      capacity: 0,
+    },
+  });
+}
+
+export async function renameRackStructureFromSettingMaster(
+  userId,
+  oldRackAddress,
+  newRackAddress
+) {
+  const oldTrimmed = String(oldRackAddress || "").trim();
+  const newTrimmed = String(newRackAddress || "").trim();
+  if (!newTrimmed) return null;
+
+  if (!oldTrimmed || normalizeRackKey(oldTrimmed) === normalizeRackKey(newTrimmed)) {
+    const existing = await prisma.rackStructure.findFirst({
+      where: {
+        userId,
+        isDeleted: false,
+        rackAddress: { equals: newTrimmed, mode: "insensitive" },
+      },
+    });
+    if (existing) {
+      if (existing.rackAddress !== newTrimmed) {
+        return prisma.rackStructure.update({
+          where: { id: existing.id },
+          data: { rackAddress: newTrimmed },
+        });
+      }
+      return existing;
+    }
+    return upsertRackStructureFromSettingMaster(userId, newTrimmed);
+  }
+
+  const oldRow = await prisma.rackStructure.findFirst({
+    where: {
+      userId,
+      isDeleted: false,
+      rackAddress: { equals: oldTrimmed, mode: "insensitive" },
+    },
+  });
+
+  const targetRow = await prisma.rackStructure.findFirst({
+    where: {
+      userId,
+      isDeleted: false,
+      rackAddress: { equals: newTrimmed, mode: "insensitive" },
+    },
+  });
+
+  if (oldRow && !targetRow) {
+    return prisma.rackStructure.update({
+      where: { id: oldRow.id },
+      data: { rackAddress: newTrimmed },
+    });
+  }
+
+  if (oldRow && targetRow && oldRow.id !== targetRow.id) {
+    await prisma.rackStructure.update({
+      where: { id: oldRow.id },
+      data: { isDeleted: true },
+    });
+    return targetRow;
+  }
+
+  return upsertRackStructureFromSettingMaster(userId, newTrimmed);
+}
+
+export async function deleteRackStructureFromSettingMaster(userId, rackAddresses = []) {
+  const cleaned = Array.from(
+    new Set(
+      (Array.isArray(rackAddresses) ? rackAddresses : [rackAddresses])
+        .map((v) => String(v || "").trim())
+        .filter(Boolean)
+    )
+  );
+  if (!cleaned.length) return { deletedCount: 0 };
+
+  const result = await prisma.rackStructure.updateMany({
+    where: {
+      userId,
+      isDeleted: false,
+      OR: cleaned.map((addr) => ({
+        rackAddress: { equals: addr, mode: "insensitive" },
+      })),
+    },
+    data: { isDeleted: true },
+  });
+
+  return { deletedCount: result.count };
 }
 
 export async function bulkImportRackStructures(userId, rows = []) {

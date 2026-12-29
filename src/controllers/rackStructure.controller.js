@@ -1,5 +1,6 @@
 import * as XLSX from "xlsx";
 import {
+  bulkDeleteRackStructures,
   bulkImportRackStructures,
   createRackStructure,
   deleteRackStructure,
@@ -101,6 +102,27 @@ export const deleteRackStructureController = async (req, res, next) => {
     res.json({
       success: true,
       message: "Rack deleted successfully.",
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const bulkDeleteRackStructuresController = async (req, res, next) => {
+  try {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids : [];
+    if (!ids.length) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select at least one rack to delete.",
+      });
+    }
+
+    const result = await bulkDeleteRackStructures(getUserId(req), ids);
+    res.json({
+      success: true,
+      message: `${result.deletedCount} rack(s) deleted successfully.`,
+      data: result,
     });
   } catch (err) {
     next(err);

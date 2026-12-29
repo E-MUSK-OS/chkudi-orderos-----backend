@@ -47,6 +47,10 @@ model User {
   firstName                 String?
   lastName                  String?
   middleName                String?
+  planName                  String?                   @default("Free")
+  planExpiresAt             DateTime?
+  maxUsers                  Int?
+  maxWarehouses             Int?
   accounts                  Account[]
   adminMappings             AdminUserMapping[]        @relation("AdminManagedUsers")
   superAdminMappings        AdminUserMapping[]        @relation("SuperAdminManagedUsers")
@@ -3020,6 +3024,7 @@ enum Role {
   ADMIN
   SUPERADMIN
   SUPER_ADMIN
+  MASTER_ADMIN
 }
 
 enum OtpPurpose {

@@ -375,7 +375,12 @@ function inferCrudActionFromRequest(req) {
 }
 
 export const enforceMountedRoutePermission = (req, res, next) => {
-  if (!req.user || req.user.role === "SUPERADMIN" || req.operator) {
+  if (
+    !req.user ||
+    req.user.role === "SUPERADMIN" ||
+    req.user.role === "MASTER_ADMIN" ||
+    req.operator
+  ) {
     return next();
   }
 

@@ -10,6 +10,12 @@ import {
   findClientConfigByWorkspaceId,
   upsertClientConfigByWorkspaceId,
 } from "../repositories/clientConfiguration.repository.js";
+import {
+  deleteRackStructureFromSettingMaster,
+  renameRackStructureFromSettingMaster,
+  syncSettingMasterRacks,
+  upsertRackStructureFromSettingMaster,
+} from "../repositories/rackStructure.repository.js";
 
 export const EXCLUDED_FIELDS = new Set(["__field_initialized__"]);
 
@@ -39,6 +45,7 @@ export const getFieldAliases = (key) => {
     department: ["department", "userdepartment"],
     size: ["size", "sizes", "sizelist"],
     gstrate: ["gstrate", "gst"],
+    rackaddress: ["rackaddress", "rack"],
   };
   const set = new Set([norm, raw, ...(aliasMap[norm] || [])].filter(Boolean));
   return Array.from(set);
@@ -642,6 +649,7 @@ export const seedAllSettingMasterDefaultsService = async (userId, { force = fals
  */
 export const getFieldGroupsService = async (userId) => {
   await seedAllSettingMasterDefaultsService(userId).catch(() => {});
+  await syncSettingMasterRacks(userId).catch(() => {});
 
   let dbFields = [];
   try {
@@ -828,6 +836,9 @@ export const getFieldOptionsService = async (userId, field) => {
   }
 
   await ensureFieldDefaultsInDb(userId, normField);
+  if (normField === "rackaddress" || normField === "rack") {
+    await syncSettingMasterRacks(userId).catch(() => {});
+  }
 
   const builtin = BUILTIN_OTHER_DROPDOWNS[normField];
   const defaults = builtin ? builtin.defaults : [];
@@ -916,6 +927,9 @@ export const upsertUniqueDropdownOption = async (
   if (!cleanValue) return null;
 
   await ensureFieldDefaultsInDb(userId, normField);
+  if (normField === "rackaddress" || normField === "rack") {
+    await syncSettingMasterRacks(userId).catch(() => {});
+  }
 
   // Respect user's Setting Master deletion when saving existing entities
   if (respectDeleted) {
@@ -999,13 +1013,18 @@ export const upsertUniqueDropdownOption = async (
 export const createOptionService = async (userId, { field, value, label }) => {
   await checkSettingMastersEditable(userId);
   if (!field || !value) throw new Error("Field and value are required");
-  return await upsertUniqueDropdownOption(userId, {
+  const created = await upsertUniqueDropdownOption(userId, {
     field,
     value,
     label,
     respectDeleted: false,
     emitSync: true,
   });
+  const normField = normalizeFieldKey(field);
+  if (normField === "rackaddress" || normField === "rack") {
+    await upsertRackStructureFromSettingMaster(userId, created?.value || value).catch(() => {});
+  }
+  return created;
 };
 
 /**
@@ -1581,6 +1600,28 @@ export const updateOptionService = async (userId, id, { field, value, label, isA
     });
   }
 
+  if (normField === "rackaddress" || normField === "rack") {
+    const finalVal = cleanValue || updated?.value || effectiveOldValue;
+    if (updated?.isActive === false) {
+      await deleteRackStructureFromSettingMaster(userId, [
+        effectiveOldValue,
+        finalVal,
+      ]).catch(() => {});
+    } else if (
+      effectiveOldValue &&
+      finalVal &&
+      effectiveOldValue.trim().toLowerCase() !== finalVal.trim().toLowerCase()
+    ) {
+      await renameRackStructureFromSettingMaster(
+        userId,
+        effectiveOldValue,
+        finalVal
+      ).catch(() => {});
+    } else if (finalVal) {
+      await upsertRackStructureFromSettingMaster(userId, finalVal).catch(() => {});
+    }
+  }
+
   emitSettingMastersSync(userId, {
     action: isActive !== undefined && !cleanValue ? "toggle" : "update",
     field: normField,
@@ -1613,6 +1654,9 @@ export const deleteOptionService = async (userId, id, { field, value, label }) =
   const aliases = getFieldAliases(normField);
 
   await ensureFieldDefaultsInDb(userId, normField);
+  if (normField === "rackaddress" || normField === "rack") {
+    await syncSettingMasterRacks(userId).catch(() => {});
+  }
 
   let targetValue = cleanValue;
   let targetLabel = cleanLabel;
@@ -1672,6 +1716,13 @@ export const deleteOptionService = async (userId, id, { field, value, label }) =
       deletedDefaultOptions: deletedMap,
     });
   } catch {}
+
+  if (normField === "rackaddress" || normField === "rack") {
+    await deleteRackStructureFromSettingMaster(userId, [
+      targetValue,
+      targetLabel,
+    ]).catch(() => {});
+  }
 
   emitSettingMastersSync(userId, {
     action: "delete",

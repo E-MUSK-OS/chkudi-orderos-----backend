@@ -139,6 +139,7 @@ import stitchingStatusRoutes from "./stitchingStatus.routes.js";
 import stitchingWorkerRemunerationRoutes from "./stitchingWorkerRemuneration.routes.js";
 import marketingSaasRoutes from "./marketingSaas.routes.js";
 import whatsappMessagingRoutes from "./whatsappMessaging.routes.js";
+import masterAdminRoutes from "./masterAdmin.routes.js";
 
 const router = Router();
 
@@ -303,5 +304,6 @@ router.use("/stitching-status", stitchingStatusRoutes);
 router.use("/stitching-worker-remuneration", stitchingWorkerRemunerationRoutes);
 router.use("/marketing-saas", marketingSaasRoutes);
 router.use("/whatsapp-messaging", whatsappMessagingRoutes);
+router.use("/master-admin", masterAdminRoutes);
 
 export default router;
