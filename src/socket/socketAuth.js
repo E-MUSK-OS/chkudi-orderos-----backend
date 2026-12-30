@@ -122,7 +122,16 @@ export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
       if (requestedUserId && requestedUserId !== authedUserId) {
         return;
       }
-      socket.join(`user:${authedUserId}`);
+      socket.join(room);
+    });
+
+    socket.on("support:request_status", () => {
+      if (!authedUserId) return;
+      const isActive = (activeSupportSockets.get(authedUserId)?.size || 0) > 0;
+      socket.emit("support:session_status", {
+        active: isActive,
+        supportName: "NetuOrderOS Support",
+      });
     });
 
     for (const evt of [
