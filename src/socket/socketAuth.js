@@ -86,14 +86,34 @@ export const socketAuthMiddleware = (socket, next) => {
  */
 export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
   io.use(socketAuthMiddleware);
+  const activeSupportSockets = new Map();
 
   io.on("connection", (socket) => {
     const authedUserId = socket.data.userId;
+    const room = authedUserId ? `user:${authedUserId}` : null;
     console.log("🟢 Socket connected:", socket.id, "user:", authedUserId);
 
-    if (authedUserId) {
-      socket.join(`user:${authedUserId}`);
-      console.log(`${logPrefix} User ${authedUserId} auto-joined room user:${authedUserId}`);
+    if (authedUserId && room) {
+      socket.join(room);
+      console.log(`${logPrefix} User ${authedUserId} auto-joined room ${room}`);
+
+      if (socket.data.isImpersonation) {
+        let set = activeSupportSockets.get(authedUserId);
+        if (!set) {
+          set = new Set();
+          activeSupportSockets.set(authedUserId, set);
+        }
+        set.add(socket.id);
+        socket.to(room).emit("support:session_status", {
+          active: true,
+          supportName: "NetuOrderOS Support",
+        });
+      } else if (activeSupportSockets.get(authedUserId)?.size > 0) {
+        socket.emit("support:session_status", {
+          active: true,
+          supportName: "NetuOrderOS Support",
+        });
+      }
     }
 
     socket.on("join:user", (requestedUserId) => {
@@ -119,8 +139,18 @@ export const registerAuthenticatedSocketHandlers = (io, logPrefix = "👤") => {
     }
 
     socket.on("disconnect", (reason) => {
-      if (authedUserId && socket.data.isImpersonation) {
-        socket.to(`user:${authedUserId}`).emit("support:cursor", { active: false });
+      if (authedUserId && room && socket.data.isImpersonation) {
+        const set = activeSupportSockets.get(authedUserId);
+        if (set) {
+          set.delete(socket.id);
+          if (set.size === 0) {
+            activeSupportSockets.delete(authedUserId);
+            io.to(room).emit("support:cursor", { active: false });
+            io.to(room).emit("support:session_status", { active: false });
+          }
+        } else {
+          socket.to(room).emit("support:cursor", { active: false });
+        }
       }
       console.log("🔴 Socket disconnected:", socket.id, reason);
     });

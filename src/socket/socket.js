@@ -31,8 +31,7 @@ class SocketBridge {
       return;
     }
 
-    // Fire and forget, we don't wait for the WebSocket server to respond
-    fetch(`${WS_SERVER_URL}/internal/emit`, {
+    return fetch(`${WS_SERVER_URL}/internal/emit`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
