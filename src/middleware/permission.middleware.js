@@ -349,6 +349,8 @@ const ROUTE_PREFIX_TO_PERMISSION = [
   ["/api/v1/dictionary", "settings/dictionary"],
   ["/api/v1/setting-masters", "settings/setting-masters"],
   ["/api/v1/reports", "report/sales/product-sales-rate"],
+  ["/api/v1/production-lot-status", "report/production/lot-status"],
+  ["/api/v1/production-cost-report", "report/production/cost-report"],
 ];
 
 function inferCrudActionFromRequest(req) {
