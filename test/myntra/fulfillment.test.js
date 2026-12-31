@@ -115,6 +115,45 @@ test("PPMP WP uses only seller GET, including replay", async () => {
   await assert.rejects(pick("one"));
 });
 
+test("missing model with fresh WP lines uses the shared flow through dispatch", async () => {
+  seed("one", "sellerA", "PPMP", ["WP", "WP"]);
+  delete upstream.one.businessModel;
+  delete upstream.one.eventName;
+  const first = await pick("one");
+  assert.deepEqual((await pick("one")).picklistAssignments, first.picklistAssignments);
+  assert.equal(db.lists.length, 1);
+  assert.equal((await processOrders()).processedCount, 1);
+  assert.equal(calls.some(c => c.path.endsWith("/accept")), false);
+});
+
+test("blank model does not contradict a nested PPMP value", async () => {
+  seed();
+  upstream.one.businessModel = " ";
+  upstream.one.orderEntry = { business_model: " ppmp " };
+  await pick("one");
+  assert.equal(db.orders.one.rawPayload.businessModel, "PPMP");
+  assert.equal(calls.length, 1);
+});
+
+test("conflicting models still block WP", async () => {
+  seed();
+  db.orders.one.rawPayload = { businessModel: "OMNI" };
+  await assert.rejects(pick("one"), /disagree/);
+  assert.equal(db.lists.length, 0);
+});
+
+for (const change of [{ status_code: "AP" }, { status_code: "UNKNOWN" }, { onHold: true },
+  { packetId: "packed" }, { warehouse: "other" }, { orderLineId: null }]) {
+  test("missing model still blocks invalid mixed orders " + JSON.stringify(change), async () => {
+    const lines = seed("one", "sellerA", "PPMP", ["WP", "WP"]);
+    delete upstream.one.businessModel;
+    Object.assign(lines[1], change);
+    await assert.rejects(pick("one"));
+    assert.equal(calls.length, 1);
+    assert.equal(db.lists.length, 0);
+  });
+}
+
 test("Omni accepts AP only and confirms all lines before picking", async () => {
   seed("one", "sellerB", "OMNI", ["AP", "WP"]);
   await pick("one");

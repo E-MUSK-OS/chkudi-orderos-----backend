@@ -23,6 +23,25 @@ export async function lockOrder(tx, userId, sellerOrderId) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}), hashtext(${sellerOrderId}))`;
 }
 
+function resolveBusinessModel(row, fresh, lines, credentials) {
+  const sources = [credentials, ...lines];
+  for (const payload of [fresh, row.rawPayload]) {
+    const root = rootOf(payload);
+    sources.push(payload, payload?.data, root, root.orderEntry);
+  }
+  const models = new Set(sources.flatMap(source => [source?.businessModel, source?.business_model])
+    .map(code).filter(Boolean));
+  check([...models].every(value => ["PPMP", "OMNI"].includes(value)),
+    "Unsupported Myntra business model. Check the seller configuration.");
+  check(models.size <= 1, "Myntra business models disagree. Check the order and seller configuration.");
+  // The order GET can omit the model. WP and packet operations are shared
+  // by both V4 flows. Never infer Omni eligibility from AP or a warehouse.
+  const [model] = models;
+  check(model || !lines.some(line => lineCode(line) === "AP"),
+    "Myntra AP lines require a confirmed Omni business model.");
+  return model;
+}
+
 export function validateOrder(row, fresh, fields, connection, stage) {
   const root = rootOf(fresh);
   const lines = fields.orderLineIds;
@@ -37,11 +56,7 @@ export function validateOrder(row, fresh, fields, connection, stage) {
   check(!root.cancelledOn && !root.canceledOn && !root.cancelled && !root.canceled &&
     !root.shippedOn && !root.deliveredOn && (stage === "ship" || !root.packedOn),
     "Order already cancelled or fulfilled.");
-  const models = [root.businessModel, fresh.businessModel, ...lines.map(l => l.businessModel),
-    rootOf(row.rawPayload).businessModel, row.rawPayload?.businessModel, credentials.businessModel]
-    .filter(v => v != null).map(code);
-  const model = models[0];
-  check(["PPMP", "OMNI"].includes(model) && models.every(m => m === model), "Unknown or conflicting Myntra business model.");
+  const model = resolveBusinessModel(row, fresh, lines, credentials);
   const warehouse = fields.warehouse;
   check(warehouse && warehouse === row.warehouse &&
     (!root.warehouseCode || root.warehouseCode === warehouse) &&
@@ -163,7 +178,7 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
           successful(response);
           const accepted = await call(ctx, "GET", path);
           const confirmed = validateOrder({ ...row, orderLineIds: plan.lines }, accepted, extract(accepted), ctx, "pack");
-          check(confirmed.model === plan.model, "Business model changed after Accept.");
+          check(!confirmed.model || confirmed.model === plan.model, "Business model changed after Accept.");
           plan.lines = confirmed.lines;
         }
         const group = JSON.stringify([row.marketplaceAccountId, plan.warehouse]);
@@ -176,7 +191,8 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
           : await tx.myntraPicklist.create({ data: { userId, picklistId: "OP" + randomInt(10000000, 100000000),
               status: "PICK_INITIATED", orderCount: 1, totalQuantity: qty, type: qty > 1 ? "Multi" : "Single" } });
         const updated = await tx.myntraOrder.update({ where: { id: row.id, status: row.status, picklistId: null, onHold: false },
-          data: { status: "PICKING", picklistId: list.picklistId, orderLineIds: plan.lines, quantity: qty } });
+          data: { status: "PICKING", picklistId: list.picklistId, orderLineIds: plan.lines, quantity: qty,
+            ...(plan.model ? { rawPayload: { ...row.rawPayload, businessModel: plan.model } } : {}) } });
         return { ...updated, group, list };
       });
       if (result.list) groups.set(result.group, result.list);
