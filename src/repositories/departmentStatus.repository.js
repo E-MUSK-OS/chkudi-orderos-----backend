@@ -80,19 +80,32 @@ export const getDepartmentStatusRepo = async (userId, filters = {}) => {
     rrRows,
   ] = await Promise.all([
     safeQuery(
-      `SELECT pt."lotNo",
+      `SELECT DISTINCT ON (pt."lotNo")
+              pt."lotNo",
               pt."productSku",
               COALESCE(pt."imageUrl", '') AS "imageUrl",
               COALESCE(pt."totalQty", 0) AS "targetQty",
               pt."startDate",
               pt."expCompletionDate",
               COALESCE(p."masterSku", '') AS "dbMasterSku",
-              COALESCE(pv."imageUrl", pv."imgfileurl", '') AS "variantImageUrl"
+              COALESCE(
+                NULLIF(pv."imageUrl", ''),
+                NULLIF(pv."imgfileurl", ''),
+                NULLIF(p."imageUrl", ''),
+                NULLIF(p."imgfileurl", ''),
+                ''
+              ) AS "variantImageUrl"
        FROM "ProductionTarget" pt
-       LEFT JOIN "Product" p ON (p."sku" = pt."productSku" OR p."masterSku" = pt."productSku")
+       LEFT JOIN "Product" p
+         ON (
+           LOWER(p."sku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''))
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''), '-(TO|BO)-', '-', 'i'))
+         )
        LEFT JOIN "ProductVariant" pv ON (pv."userId" = pt."userId" AND LOWER(pv."variantSku") = LOWER(pt."productSku"))
        WHERE pt."userId" = $1 AND COALESCE(pt."lotNo", '') <> ''
-       ORDER BY pt."lotNo" ASC`,
+       ORDER BY pt."lotNo" ASC, NULLIF(COALESCE(p."imageUrl", p."imgfileurl", ''), '') NULLS LAST`,
       [userId]
     ),
     safeQuery(
@@ -301,13 +314,16 @@ export const getDepartmentStatusRepo = async (userId, filters = {}) => {
     const cutInProcess = Math.max(0, cutIssued - cutCompleted - cutShort);
     const issuedInStitching = toNum(si?.issued);
     const issuedInPreStitch = toNum(psi?.issued);
+    const psCompleted = toNum(psr?.completed);
     const issuedInJobWork = toNum(jw?.issued);
-    const cutIssuedNext = issuedInStitching + issuedInPreStitch;
+    const cutIssuedNext =
+      issuedInPreStitch > 0
+        ? issuedInPreStitch + Math.max(0, issuedInStitching - psCompleted)
+        : issuedInStitching;
     const cutReady = Math.max(0, cutCompleted - cutIssuedNext - issuedInJobWork);
 
     // Pre Stitching stage
     const psIssued = issuedInPreStitch;
-    const psCompleted = toNum(psr?.completed);
     const psShort = toNum(psr?.short);
     const psInProcess = Math.max(0, psIssued - psCompleted - psShort);
     const psIssuedNext = Math.min(psCompleted, issuedInStitching);
@@ -581,5 +597,732 @@ export const getDepartmentStatusRepo = async (userId, filters = {}) => {
       productSkus: Array.from(productSkuSet).sort(),
       lotNos: Array.from(lotNoSet).sort(),
     },
+  };
+};
+
+let planningTableEnsured = false;
+
+async function ensurePlanningTable() {
+  if (planningTableEnsured) return;
+  await prisma.$executeRawUnsafe(`
+    CREATE TABLE IF NOT EXISTS "DepartmentStatusPlanning" (
+      "id" TEXT PRIMARY KEY,
+      "userId" TEXT NOT NULL,
+      "lotNo" TEXT NOT NULL,
+      "isPlanningComplete" BOOLEAN NOT NULL DEFAULT false,
+      "updatedAt" TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  await prisma.$executeRawUnsafe(`
+    CREATE UNIQUE INDEX IF NOT EXISTS "DepartmentStatusPlanning_userId_lotNo_key"
+    ON "DepartmentStatusPlanning" ("userId", "lotNo");
+  `);
+  planningTableEnsured = true;
+}
+
+function parseJsonArr(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw !== "string" || !raw.trim()) return [];
+  try {
+    const p = JSON.parse(raw);
+    return Array.isArray(p) ? p : [];
+  } catch {
+    return [];
+  }
+}
+
+function extractColorFromSku(sku) {
+  const s = String(sku || "").trim();
+  const idx = s.lastIndexOf("-");
+  return idx > 0 ? s.slice(idx + 1).trim() : "-";
+}
+
+export const getLotPlanningRepo = async (userId, lotNo) => {
+  await ensurePlanningTable();
+  const cleanLot = String(lotNo || "").trim();
+  if (!cleanLot) {
+    const err = new Error("Lot No is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [
+    ptRows,
+    planningRows,
+    deskLot,
+    mioRows,
+    materials,
+    challanItems,
+    returnDnItems,
+    employees,
+  ] = await Promise.all([
+    safeQuery(
+      `SELECT "lotNo", "productSku", COALESCE("totalQty", 0) AS "targetQty", COALESCE("status", 'In Progress') AS "status"
+       FROM "ProductionTarget"
+       WHERE "userId" = $1 AND "lotNo" = $2
+       LIMIT 1`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT "isPlanningComplete"
+       FROM "DepartmentStatusPlanning"
+       WHERE "userId" = $1 AND "lotNo" = $2
+       LIMIT 1`,
+      [userId, cleanLot]
+    ),
+    prisma.materialOrderDeskLot
+      .findUnique({
+        where: { userId_lotNo: { userId, lotNo: cleanLot } },
+        include: { requirements: true },
+      })
+      .catch(() => null),
+    safeQuery(
+      `SELECT "department", "items"
+       FROM "MaterialIssueOrder"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    ),
+    prisma.material
+      .findMany({
+        where: { userId, isActive: true },
+        select: {
+          id: true,
+          sku: true,
+          masterSku: true,
+          materialName: true,
+          category: true,
+          unit: true,
+          openingStock: true,
+        },
+      })
+      .catch(() => []),
+    prisma.materialPurchaseChallanItem
+      .findMany({
+        where: { challan: { userId } },
+        select: { sku: true, receivedQty: true },
+      })
+      .catch(() => []),
+    prisma.materialPurchaseDebitNoteItem
+      .findMany({
+        where: { debitNote: { userId, debitNoteType: "Return" } },
+        select: { sku: true, qty: true },
+      })
+      .catch(() => []),
+    prisma.employee
+      .findMany({
+        where: { userId },
+        select: { id: true, fullName: true, email: true },
+        orderBy: { fullName: "asc" },
+      })
+      .catch(() => []),
+  ]);
+
+  const pt = ptRows[0] || {};
+  const targetQty = Number(pt.targetQty || deskLot?.quantity || 0);
+  const productSku = pt.productSku || deskLot?.productSku || "";
+  const status = pt.status || deskLot?.status || "In Progress";
+  const isPlanningComplete = Boolean(planningRows[0]?.isPlanningComplete);
+
+  const stockBySku = new Map();
+  const matBySku = new Map();
+  for (const m of materials) {
+    const opening = Number(m.openingStock) || 0;
+    for (const rawKey of [m.sku, m.masterSku, m.materialName]) {
+      const k = String(rawKey || "").trim().toLowerCase();
+      if (!k) continue;
+      if (!matBySku.has(k)) matBySku.set(k, m);
+      if (!stockBySku.has(k)) stockBySku.set(k, opening);
+    }
+  }
+  for (const ci of challanItems) {
+    const k = String(ci.sku || "").trim().toLowerCase();
+    if (k) stockBySku.set(k, (stockBySku.get(k) || 0) + (Number(ci.receivedQty) || 0));
+  }
+  for (const ri of returnDnItems) {
+    const k = String(ri.sku || "").trim().toLowerCase();
+    if (k) stockBySku.set(k, Math.max(0, (stockBySku.get(k) || 0) - (Number(ri.qty) || 0)));
+  }
+
+  const fabrics = [];
+  const trims = [];
+  const seenFab = new Set();
+  const seenTrim = new Set();
+
+  const pushItem = (rawSku, category, deptName, reqQty, unit, isPrimary = false) => {
+    const sku = String(rawSku || "").trim();
+    if (!sku) return;
+    const key = sku.toLowerCase();
+    const mat = matBySku.get(key);
+    const resolvedUnit = String(unit || mat?.unit || (category === "Fabric" ? "KG" : "PCS")).toUpperCase();
+    const requiredQty = Math.round(Number(reqQty || 0) * 100) / 100;
+    const perUnitQty = targetQty > 0 ? Math.round((requiredQty / targetQty) * 1000) / 1000 : 0;
+    const realStock = Math.round((stockBySku.get(key) || 0) * 100) / 100;
+    const availableStock = realStock;
+    const shortSurplus = Math.round((availableStock - requiredQty) * 100) / 100;
+
+    if (category === "Fabric") {
+      if (seenFab.has(key)) return;
+      seenFab.add(key);
+      fabrics.push({
+        id: `fab-${fabrics.length + 1}`,
+        sku,
+        color: extractColorFromSku(sku),
+        perUnitQty,
+        unit: resolvedUnit,
+        requiredQty,
+        realStock,
+        availableStock,
+        shortSurplus,
+        isPrimary: isPrimary || fabrics.length === 0,
+      });
+    } else {
+      const trimKey = `${key}::${deptName}`;
+      if (seenTrim.has(trimKey)) return;
+      seenTrim.add(trimKey);
+      trims.push({
+        id: `trim-${trims.length + 1}`,
+        sku,
+        department: deptName || "Stitching",
+        perUnitQty,
+        unit: resolvedUnit,
+        requiredQty,
+        realStock,
+        availableStock,
+        shortSurplus,
+      });
+    }
+  };
+
+  for (const r of deskLot?.requirements || []) {
+    const cat = String(r.category || "").toLowerCase() === "trim" ? "Trim" : "Fabric";
+    pushItem(r.sku, cat, cat === "Fabric" ? "Cutting" : "Stitching", r.requiredQty, r.unit);
+  }
+
+  for (const mio of mioRows) {
+    const dept = mio.department || "Cutting";
+    for (const it of parseJsonArr(mio.items)) {
+      const sku = it?.sku || it?.materialSku || it?.productSku || "";
+      const mat = matBySku.get(String(sku).trim().toLowerCase());
+      const unit = String(it?.unit || mat?.unit || "PCS").toUpperCase();
+      const isFabric =
+        String(mat?.category || "").toLowerCase().includes("fabric") ||
+        (dept === "Cutting" && (unit === "KG" || unit === "MTR"));
+      pushItem(sku, isFabric ? "Fabric" : "Trim", dept, it?.qty ?? it?.issueQty ?? 0, unit);
+    }
+  }
+
+  const users = employees.map((e) => ({
+    id: e.id,
+    name: e.fullName || e.email || "User",
+    email: e.email || "",
+  }));
+
+  return {
+    lotNo: cleanLot,
+    productSku,
+    targetQty,
+    status,
+    isPlanningComplete,
+    fabrics,
+    trims,
+    users,
+  };
+};
+
+export const toggleLotPlanningCompleteRepo = async (userId, lotNo, isPlanningComplete) => {
+  await ensurePlanningTable();
+  const cleanLot = String(lotNo || "").trim();
+  const val = Boolean(isPlanningComplete);
+  await prisma.$executeRawUnsafe(
+    `INSERT INTO "DepartmentStatusPlanning" ("id", "userId", "lotNo", "isPlanningComplete", "updatedAt")
+     VALUES (md5($1 || ':' || $2), $1, $2, $3, CURRENT_TIMESTAMP)
+     ON CONFLICT ("userId", "lotNo")
+     DO UPDATE SET
+       "isPlanningComplete" = EXCLUDED."isPlanningComplete",
+       "updatedAt" = CURRENT_TIMESTAMP`,
+    userId,
+    cleanLot,
+    val
+  );
+  return { lotNo: cleanLot, isPlanningComplete: val };
+};
+
+export const notifyPlanningUserRepo = async (userId, lotNo, { targetUserId, section, skus = [] }) => {
+  const cleanLot = String(lotNo || "").trim();
+  const cleanSkus = (Array.isArray(skus) ? skus : []).filter(Boolean);
+  if (!targetUserId || cleanSkus.length === 0) {
+    const err = new Error("Please select a user and at least one item.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await prisma.notification
+    .create({
+      data: {
+        userId,
+        title: `Planning Alert · ${cleanLot} (${section || "Material"})`,
+        message: `Assigned ${cleanSkus.join(", ")} for lot ${cleanLot} (Target user: ${targetUserId}).`,
+        type: "SYSTEM",
+        entityId: cleanLot,
+        entityType: "ProductionPlanning",
+      },
+    })
+    .catch(() => null);
+
+  return { sent: true, count: cleanSkus.length };
+};
+
+export const getLotCuttingDetailRepo = async (userId, lotNo) => {
+  const cleanLot = String(lotNo || "").trim();
+  if (!cleanLot) {
+    const err = new Error("Lot No is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [ptRows, coRows, crRows, deskLot, mioRows, mrnRows] = await Promise.all([
+    safeQuery(
+      `SELECT DISTINCT ON (pt."lotNo")
+              pt."lotNo",
+              pt."productSku",
+              COALESCE(pt."imageUrl", '') AS "imageUrl",
+              COALESCE(pt."totalQty", 0) AS "targetQty",
+              pt."sizeDetails",
+              pt."expCompletionDate",
+              COALESCE(
+                NULLIF(pv."imageUrl", ''),
+                NULLIF(pv."imgfileurl", ''),
+                NULLIF(p."imageUrl", ''),
+                NULLIF(p."imgfileurl", ''),
+                ''
+              ) AS "fallbackImageUrl"
+       FROM "ProductionTarget" pt
+       LEFT JOIN "Product" p
+         ON (
+           LOWER(p."sku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''))
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''), '-(TO|BO)-', '-', 'i'))
+         )
+       LEFT JOIN "ProductVariant" pv ON (pv."userId" = pt."userId" AND LOWER(pv."variantSku") = LOWER(pt."productSku"))
+       WHERE pt."userId" = $1 AND pt."lotNo" = $2
+       ORDER BY pt."lotNo" ASC, NULLIF(COALESCE(p."imageUrl", p."imgfileurl", ''), '') NULLS LAST
+       LIMIT 1`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT "worksiteType", "partyName", "expReqDate", "orderQty", "cutQty"
+       FROM "CuttingOrder"
+       WHERE "userId" = $1 AND "lotNo" = $2
+       ORDER BY "createdAt" DESC`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT "returnQty", "shortQty", "bundleCount", "sizeDetails", "bundles"
+       FROM "CuttingReturn"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    ),
+    prisma.materialOrderDeskLot
+      .findUnique({
+        where: { userId_lotNo: { userId, lotNo: cleanLot } },
+        include: { requirements: true },
+      })
+      .catch(() => null),
+    safeQuery(
+      `SELECT "items"
+       FROM "MaterialIssueOrder"
+       WHERE "userId" = $1 AND "lotNo" = $2 AND LOWER(COALESCE("department", '')) = 'cutting'`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT "items"
+       FROM "MaterialReturnNote"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    ),
+  ]);
+
+  const pt = ptRows[0] || {};
+  const targetQty = Number(pt.targetQty || 0);
+  const productSku = pt.productSku || "";
+  const imageUrl = pt.imageUrl || pt.fallbackImageUrl || "";
+  const worksiteType = coRows[0]?.worksiteType || "In House";
+  const partyName = coRows.find((r) => r.partyName)?.partyName || "-";
+  const expDateRaw = coRows.find((r) => r.expReqDate)?.expReqDate || pt.expCompletionDate || null;
+  const expCompletionDate = fmtDate(expDateRaw);
+
+  const orderQty = coRows.reduce((s, r) => s + Number(r.orderQty || 0), 0);
+  const returnQty =
+    crRows.reduce((s, r) => s + Number(r.returnQty || 0), 0) ||
+    coRows.reduce((s, r) => s + Number(r.cutQty || 0), 0);
+  const shortQty = crRows.reduce((s, r) => s + Number(r.shortQty || 0), 0);
+  const pendingQty = Math.max(0, orderQty - returnQty - shortQty);
+
+  let overdueDays = 0;
+  if (expDateRaw && pendingQty > 0) {
+    const expMs = new Date(expDateRaw).getTime();
+    if (!Number.isNaN(expMs) && Date.now() > expMs) {
+      overdueDays = Math.floor((Date.now() - expMs) / 86400000);
+    }
+  }
+
+  // Size-wise breakdown
+  const sizeMap = new Map();
+  const ensureSize = (sz) => {
+    const k = String(sz || "").trim();
+    if (!k) return null;
+    if (!sizeMap.has(k)) {
+      sizeMap.set(k, {
+        size: k,
+        targetQty: 0,
+        orderQty: 0,
+        returnQty: 0,
+        bundleCount: 0,
+        shortQty: 0,
+        pendingQty: 0,
+      });
+    }
+    return sizeMap.get(k);
+  };
+
+  for (const s of parseJsonArr(pt.sizeDetails)) {
+    const row = ensureSize(s.size || s.name);
+    if (row) row.targetQty += Number(s.qty ?? s.targetQty ?? 0);
+  }
+
+  for (const cr of crRows) {
+    for (const s of parseJsonArr(cr.sizeDetails)) {
+      const row = ensureSize(s.size || s.name);
+      if (row) {
+        row.returnQty += Number(s.returnQty ?? s.qty ?? 0);
+        row.bundleCount += Number(s.bundleCount ?? 0);
+        row.shortQty += Number(s.shortQty ?? 0);
+      }
+    }
+  }
+
+  // If CuttingOrder didn't store per-size orderQty, mirror targetQty when orderQty matches
+  const sizeRows = Array.from(sizeMap.values()).map((r) => {
+    const ord = r.orderQty > 0 ? r.orderQty : targetQty > 0 && orderQty > 0 ? Math.round((r.targetQty / targetQty) * orderQty) : r.targetQty;
+    const pend = Math.max(0, ord - r.returnQty - r.shortQty);
+    return { ...r, orderQty: ord, pendingQty: pend };
+  });
+
+  // Material details breakdown
+  const matMap = new Map();
+  const ensureMat = (rawSku, unit = "MTR") => {
+    const sku = String(rawSku || "").trim();
+    if (!sku) return null;
+    const k = sku.toLowerCase();
+    if (!matMap.has(k)) {
+      matMap.set(k, {
+        sku,
+        unit: String(unit || "MTR").toUpperCase(),
+        requiredQty: 0,
+        issuedQty: 0,
+        usedQty: 0,
+        returnQty: 0,
+        shortQty: 0,
+        balanceQty: 0,
+      });
+    }
+    return matMap.get(k);
+  };
+
+  for (const r of deskLot?.requirements || []) {
+    if (String(r.category || "").toLowerCase() === "trim") continue;
+    const row = ensureMat(r.sku, r.unit);
+    if (row) row.requiredQty += Number(r.requiredQty || 0);
+  }
+  for (const mio of mioRows) {
+    for (const it of parseJsonArr(mio.items)) {
+      const row = ensureMat(it?.sku || it?.materialSku || it?.productSku, it?.unit);
+      if (row) row.issuedQty += Number(it?.qty ?? it?.issueQty ?? 0);
+    }
+  }
+  for (const mrn of mrnRows) {
+    for (const it of parseJsonArr(mrn.items)) {
+      const row = ensureMat(it?.sku || it?.materialSku || it?.productSku, it?.unit);
+      if (row) row.returnQty += Number(it?.qty ?? it?.returnQty ?? 0);
+    }
+  }
+
+  const materialRows = Array.from(matMap.values()).map((m) => {
+    const used = Math.max(0, m.issuedQty - m.returnQty);
+    const shortVal = m.requiredQty > 0 ? Math.max(0, Math.round((m.requiredQty - m.issuedQty) * 100) / 100) : 0;
+    const balance = Math.round((m.issuedQty - used - m.returnQty) * 100) / 100;
+    return {
+      ...m,
+      requiredQty: Math.round(m.requiredQty * 100) / 100,
+      issuedQty: Math.round(m.issuedQty * 100) / 100,
+      usedQty: Math.round(used * 100) / 100,
+      returnQty: Math.round(m.returnQty * 100) / 100,
+      shortQty: shortVal,
+      balanceQty: balance,
+    };
+  });
+
+  return {
+    lotNo: cleanLot,
+    productSku,
+    imageUrl,
+    targetQty,
+    orderQty,
+    returnQty,
+    shortQty,
+    pendingQty,
+    worksiteType,
+    partyName,
+    expCompletionDate,
+    overdueDays,
+    sizeRows,
+    materialRows,
+  };
+};
+
+const STAGE_TABLE_MAP = {
+  "Pre Stitching": {
+    title: "PreStitching",
+    issueTable: "PreStitchingIssue",
+    returnTable: "PreStitchingReturn",
+    defaultWorksite: "Out Side",
+  },
+  Stitching: {
+    title: "Stitching",
+    issueTable: "StitchingIssue",
+    returnTable: "StitchingReturn",
+    defaultWorksite: "In House",
+  },
+  "Pre Finishing": {
+    title: "PreFinishing",
+    issueTable: "PreFinishingIssue",
+    returnTable: "PreFinishingReturn",
+    defaultWorksite: "In House",
+  },
+  Finishing: {
+    title: "Finishing",
+    issueTable: "FinishingPcsIssue",
+    returnTable: "FinishingReturn",
+    defaultWorksite: "In House",
+  },
+  "Job Work": {
+    title: "JobWork",
+    issueTable: "OutSideJobWorkIssue",
+    returnTable: "OutSideJobWorkReturn",
+    defaultWorksite: "Out Side",
+  },
+  Repairing: {
+    title: "Repairing",
+    issueTable: "RepairingIssue",
+    returnTable: "RepairingReturn",
+    defaultWorksite: "In House",
+  },
+};
+
+export const getLotStageDetailRepo = async (userId, department, lotNo) => {
+  const cleanDept = String(department || "").trim();
+  const cleanLot = String(lotNo || "").trim();
+  const cfg = STAGE_TABLE_MAP[cleanDept];
+  if (!cfg || !cleanLot) {
+    const err = new Error("Valid department and Lot No are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [ptRows, issueRows, returnRows] = await Promise.all([
+    safeQuery(
+      `SELECT DISTINCT ON (pt."lotNo")
+              pt."lotNo",
+              pt."productSku",
+              COALESCE(pt."imageUrl", '') AS "imageUrl",
+              COALESCE(pt."totalQty", 0) AS "targetQty",
+              pt."sizeDetails",
+              COALESCE(
+                NULLIF(pv."imageUrl", ''),
+                NULLIF(pv."imgfileurl", ''),
+                NULLIF(p."imageUrl", ''),
+                NULLIF(p."imgfileurl", ''),
+                ''
+              ) AS "fallbackImageUrl"
+       FROM "ProductionTarget" pt
+       LEFT JOIN "Product" p
+         ON (
+           LOWER(p."sku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(pt."productSku")
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''))
+           OR LOWER(p."masterSku") = LOWER(REGEXP_REPLACE(REGEXP_REPLACE(pt."productSku", '-[^-]+$', ''), '-(TO|BO)-', '-', 'i'))
+         )
+       LEFT JOIN "ProductVariant" pv ON (pv."userId" = pt."userId" AND LOWER(pv."variantSku") = LOWER(pt."productSku"))
+       WHERE pt."userId" = $1 AND pt."lotNo" = $2
+       ORDER BY pt."lotNo" ASC, NULLIF(COALESCE(p."imageUrl", p."imgfileurl", ''), '') NULLS LAST
+       LIMIT 1`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT COALESCE("worksiteType", '${cfg.defaultWorksite}') AS "worksiteType",
+              COALESCE("partyName", '-') AS "partyName",
+              COALESCE("processName", '') AS "processName",
+              "expDate",
+              COALESCE("qty", 0) AS "qty"
+       FROM "${cfg.issueTable}"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    ),
+    safeQuery(
+      `SELECT COALESCE("partyName", '-') AS "partyName",
+              COALESCE("processName", '') AS "processName",
+              COALESCE("returnQty", 0) AS "returnQty",
+              COALESCE("shortQty", 0) AS "shortQty"
+       FROM "${cfg.returnTable}"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    ),
+  ]);
+
+  const pt = ptRows[0] || {};
+  const productSku = pt.productSku || "";
+  const imageUrl = pt.imageUrl || pt.fallbackImageUrl || "";
+  const ptSizes = parseJsonArr(pt.sizeDetails)
+    .map((s) => ({
+      size: String(s.size || s.name || "").trim(),
+      qty: Number(s.qty ?? s.targetQty ?? 0),
+    }))
+    .filter((s) => s.size);
+  const ptTotal = ptSizes.reduce((sum, s) => sum + s.qty, 0) || Number(pt.targetQty || 0);
+
+  const issueQty = issueRows.reduce((s, r) => s + Number(r.qty || 0), 0);
+  const returnQty = returnRows.reduce((s, r) => s + Number(r.returnQty || 0), 0);
+  const shortQty = returnRows.reduce((s, r) => s + Number(r.shortQty || 0), 0);
+  const surplusQty = Math.max(0, returnQty - issueQty);
+  const pendingTotalQty = Math.max(0, issueQty - returnQty - shortQty);
+  let stockInQty = returnQty;
+  if (cleanDept === "Finishing") {
+    const finStockRows = await safeQuery(
+      `SELECT COALESCE(SUM("stockInQty"), 0) AS "stockInQty"
+       FROM "FinishingReturn"
+       WHERE "userId" = $1 AND "lotNo" = $2`,
+      [userId, cleanLot]
+    );
+    stockInQty = Number(finStockRows[0]?.stockInQty || returnQty);
+  }
+
+  const cardMap = new Map();
+  for (const r of issueRows) {
+    const party = String(r.partyName || "-").trim() || "-";
+    const proc = String(r.processName || "").trim();
+    const key = `${party}::${proc}`;
+    if (!cardMap.has(key)) {
+      cardMap.set(key, {
+        worksiteType: r.worksiteType || cfg.defaultWorksite,
+        partyName: party,
+        processName: proc,
+        expDateRaw: r.expDate || null,
+        issueQty: 0,
+        returnQty: 0,
+        shortQty: 0,
+      });
+    }
+    const c = cardMap.get(key);
+    c.issueQty += Number(r.qty || 0);
+    if (!c.expDateRaw && r.expDate) c.expDateRaw = r.expDate;
+  }
+
+  for (const r of returnRows) {
+    const party = String(r.partyName || "-").trim() || "-";
+    const proc = String(r.processName || "").trim();
+    const key = `${party}::${proc}`;
+    let c = cardMap.get(key);
+    if (!c && cardMap.size === 1) {
+      c = Array.from(cardMap.values())[0];
+    } else if (!c) {
+      c = {
+        worksiteType: cfg.defaultWorksite,
+        partyName: party,
+        processName: proc,
+        expDateRaw: null,
+        issueQty: 0,
+        returnQty: 0,
+        shortQty: 0,
+      };
+      cardMap.set(key, c);
+    }
+    c.returnQty += Number(r.returnQty || 0);
+    c.shortQty += Number(r.shortQty || 0);
+  }
+
+  const distributeBySize = (total) => {
+    if (ptSizes.length === 0 || ptTotal <= 0) return [];
+    let remaining = total;
+    return ptSizes.map((s, idx) => {
+      const val =
+        idx === ptSizes.length - 1
+          ? Math.max(0, remaining)
+          : Math.round((s.qty / ptTotal) * total);
+      remaining -= val;
+      return val;
+    });
+  };
+
+  const partyCards = Array.from(cardMap.values()).map((c) => {
+    const pendingQty = Math.max(0, c.issueQty - c.returnQty - c.shortQty);
+    const isCompleted = c.issueQty > 0 && pendingQty === 0;
+    let overdueDays = 0;
+    let daysLeft = 0;
+    if (c.expDateRaw && pendingQty > 0) {
+      const ms = new Date(c.expDateRaw).getTime();
+      if (!Number.isNaN(ms)) {
+        if (Date.now() > ms) {
+          overdueDays = Math.floor((Date.now() - ms) / 86400000);
+        } else {
+          daysLeft = Math.ceil((ms - Date.now()) / 86400000);
+        }
+      }
+    }
+    const issArr = distributeBySize(c.issueQty);
+    const retArr = distributeBySize(c.returnQty);
+    const shArr = distributeBySize(c.shortQty);
+    const sizeRows = ptSizes.map((s, idx) => {
+      const iq = issArr[idx] || 0;
+      const rq = retArr[idx] || 0;
+      const sq = shArr[idx] || 0;
+      return {
+        size: s.size,
+        issueQty: iq,
+        returnQty: rq,
+        shortQty: sq,
+        pendingQty: Math.max(0, iq - rq - sq),
+      };
+    });
+
+    return {
+      worksiteType: c.worksiteType,
+      partyName: c.partyName,
+      processName: c.processName || (cleanDept === "Finishing" ? "Finishing" : ""),
+      expCompletionDate: fmtDate(c.expDateRaw),
+      isCompleted,
+      overdueDays,
+      daysLeft,
+      issueQty: c.issueQty,
+      returnQty: c.returnQty,
+      shortQty: c.shortQty,
+      pendingQty,
+      sizeRows,
+    };
+  });
+
+  return {
+    department: cleanDept,
+    title: cfg.title,
+    lotNo: cleanLot,
+    productSku,
+    imageUrl,
+    issueQty,
+    returnQty,
+    stockInQty,
+    shortQty,
+    surplusQty,
+    pendingQty: pendingTotalQty,
+    partyCards,
   };
 };
