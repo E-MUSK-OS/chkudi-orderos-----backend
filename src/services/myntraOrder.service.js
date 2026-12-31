@@ -192,11 +192,19 @@ async function callMyntraPartnerApi(
   }
 
   if (!res.ok || json?.success === false || ["ERROR", "FAILED", "FAILURE"].includes(code(json?.statusType))) {
-    if (res.status >= 500) {
-      console.error("[Myntra Partner API]", method, endpointPath, "HTTP", res.status, text?.slice(0, 500));
-    }
-    const err = new Error(`Myntra API request failed (HTTP ${res.status}).`);
+    const upstreamDetail = String(
+      json?.message ||
+        json?.errorMessage ||
+        json?.statusMessage ||
+        json?.error ||
+        (text && !text.trim().startsWith("<") ? text.trim().slice(0, 240) : "")
+    ).trim();
+    console.error("[Myntra Partner API]", method, endpointPath, "HTTP", res.status, text?.slice(0, 500));
+    const err = new Error(
+      `Myntra API request failed (HTTP ${res.status})${upstreamDetail ? `: ${upstreamDetail}` : "."}`
+    );
     err.partnerHttp = res.status;
+    if (upstreamDetail) err.partnerMessage = upstreamDetail;
     if (/^\d{4}$/.test(String(json?.statusCode))) err.partnerCode = Number(json.statusCode);
     err.statusCode = res.status >= 400 && res.status < 500 ? res.status : 502;
     throw err;
