@@ -91,14 +91,14 @@ beforeEach(() => {
       if (failAccept) return Response.json({ statusType: "ERROR" });
       upstream[key].orderLineEntries[0].status_code = "WP";
     }
-    if (path.endsWith("/readyToDispatch")) {
+    if (path.endsWith("/readyToDispatch/")) {
       const order = upstream.one;
       order.packetId = "packet";
       order.trackingNumber = "tracking";
       for (const line of order.orderLineEntries) Object.assign(line, { status_code: "PK", packetId: "packet" });
       return Response.json({ statusType: "SUCCESS", packetId: "packet", trackingNumber: "tracking" });
     }
-    if (failShip) return Response.json({ statusType: "ERROR" });
+    if (failShip) return Response.json({ statusType: "ERROR", statusCode: 8016 }, { status: 400 });
     return Response.json({ statusType: "SUCCESS" });
   };
 });
@@ -275,18 +275,45 @@ test("PPMP fetch and webhook replay preserve picking and stock claim", async () 
   await assert.rejects(service.upsertMyntraOrderFromPayload("u", "sellerB", upstream.one));
 });
 
+test("RTD rejection reports only safe partner codes and rolls back TagLoop usage", async () => {
+  seed()[0].tagloopRequired = true;
+  await pick("one");
+  const original = globalThis.fetch;
+  globalThis.fetch = (url, options) => url.endsWith("/readyToDispatch/")
+    ? Response.json({ statusType: "ERROR", statusCode: "8247", statusMessage: "private data" }, { status: 400 })
+    : original(url, options);
+  await assert.rejects(processOrders(), error => {
+    assert.match(error.message, /Ready to Dispatch .*HTTP 400, Myntra 8247/);
+    assert.doesNotMatch(error.message, /private data/);
+    return true;
+  });
+  assert.equal(db.tags[0].status, "AVAILABLE");
+  assert.equal(db.orders.one.status, "PICKING");
+});
+
+test("Omni RTD includes the validated store", async () => {
+  seed("one", "sellerB", "OMNI");
+  await pick("one");
+  await processOrders();
+  const rtd = calls.find(c => c.path.endsWith("/readyToDispatch/"));
+  assert.equal(rtd.body.warehouse, "MYNTRA-76295");
+  assert.equal(rtd.account, "sellerB");
+});
+
 test("RTD sends per-line tags, resumes RTS without another RTD and fetches packet PDFs", async () => {
   seed("one", "sellerA", "PPMP", ["WP", "WP"])[1].tagloopRequired = true;
   await pick("one");
   failShip = true;
-  await assert.rejects(processOrders());
+  await assert.rejects(processOrders(), /Ready to Ship .*Myntra 8016/);
   assert.equal(db.orders.one.status, "DISPATCH");
   failShip = false;
   const { processedOrders } = await processOrders();
   await processOrders();
   assert.equal(db.orders.one.status, "TRANSIT");
-  const requests = calls.filter(c => c.path.endsWith("/readyToDispatch"));
+  const requests = calls.filter(c => c.path.endsWith("/readyToDispatch/"));
   assert.equal(requests.length, 1);
+  assert.equal(Object.hasOwn(requests[0].body, "warehouse"), false);
+  assert.equal(calls.find(c => c.path.endsWith("/readyToShip")).body, undefined);
   assert.deepEqual(requests[0].body.orderLineEntries.map(l => l.tagLoopId), [undefined, "T1"]);
   assert.equal(processedOrders[0].shippingLabelDocument.contentType, "application/pdf");
   assert.ok(processedOrders[0].invoiceDocument.base64);

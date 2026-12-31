@@ -18,6 +18,43 @@ function check(condition, message) {
   if (!condition) throw Object.assign(new Error(message), { statusCode: 409, fulfillment: true });
 }
 
+// Only return local descriptions. Partner messages can contain buyer or seller data.
+const dispatchErrors = new Map([
+  [2003, "Action not allowed for the current order state."],
+  [2004, "Check the order lines and invoice details."],
+  [2005, "Duplicate request or already packed. Check the existing packet before retrying."],
+  [2006, "Invalid dispatch payload."],
+  [2061, "Order line cancelled."],
+  [2062, "Order line on hold."],
+  [2063, "Incorrect dispatch warehouse."],
+  [2064, "Check that all lines belong to one order and warehouse."],
+  [2065, "Missing or invalid tax details."],
+  [2066, "Invalid tax entries."],
+  [2067, "Tax rules missing."],
+  [2068, "Invoice number already used."],
+  [3005, "Store code mismatch."],
+  [8247, "Myntra has not released this order for seller processing yet."],
+  [8016, "Packet is not in the required state."],
+  [8370, "Invalid seller payload."],
+  [8415, "No packet found for the tracking number."],
+  [8419, "Invalid tracking request."],
+]);
+
+async function partnerStep(label, run) {
+  try {
+    return await run();
+  } catch (error) {
+    const { partnerCode, partnerHttp } = error;
+    const context = [partnerHttp && `HTTP ${partnerHttp}`, partnerCode && `Myntra ${partnerCode}`]
+      .filter(Boolean).join(", ");
+    const reason = dispatchErrors.get(partnerCode) ||
+      ([401, 403, 477].includes(partnerHttp) ? "Check the seller connection." :
+        error.name === "TimeoutError" ? "Timed out. Verify the order before retrying." :
+        "Check the seller connection and current order state.");
+    check(false, `${label} failed${context ? " (" + context + ")" : ""}. ${reason}`);
+  }
+}
+
 // Serialize ingestion and transitions across workers, including first insert.
 export async function lockOrder(tx, userId, sellerOrderId) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}), hashtext(${sellerOrderId}))`;
@@ -116,14 +153,15 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
     const where = { userId_sellerOrderId: { userId, sellerOrderId } };
     const saved = await prisma.myntraOrder.findUnique({ where });
     check(saved?.marketplaceAccountId, "Missing order or seller account.");
-    const ctx = await connect(userId, saved.marketplaceAccountId);
+    const ctx = await partnerStep("Myntra seller connection", () => connect(userId, saved.marketplaceAccountId));
     return prisma.$transaction(async tx => {
       await lockOrder(tx, userId, sellerOrderId);
       const row = await tx.myntraOrder.findUnique({ where });
       check(row && row.marketplaceAccountId === ctx.account.id && !row.onHold && row.status !== "CANCELLED",
         "Order is missing, cancelled or on hold.");
       const path = "/partner/v4/order/" + encodeURIComponent(sellerOrderId);
-      const fresh = await call(ctx, "GET", path);
+      const fresh = await partnerStep(stage === "ship" ? "Post-RTD order lookup" : "Myntra order lookup",
+        () => call(ctx, "GET", path));
       const fields = extract(fresh);
       if (stage !== "pick" && ["DISPATCH", "TRANSIT"].includes(row.status)) {
         check(row.packetId && fields.packetId === row.packetId && fields.sellerOrderId === sellerOrderId &&
@@ -145,8 +183,9 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
       try {
         results.push(await run(sellerOrderId));
       } catch (error) {
+        const dbCode = /^P[0-9]{4}$/.test(error.code) ? ` (${error.code})` : "";
         failures.push({ sellerOrderId, message: error.fulfillment ? error.message :
-          "Myntra operation failed. Refresh the order before retrying." });
+          `Order processing failed locally${dbCode}. Verify the order and TagLoop before retrying.` });
       }
     }
     if (!results.length) check(false, failures[0].message);
@@ -171,12 +210,12 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
           return row;
         }
         if (plan.accept.length) {
-          const response = await call(ctx, "PUT", path + "/accept", {
+          const response = await partnerStep("Myntra Accept", () => call(ctx, "PUT", path + "/accept", {
             warehouse: plan.warehouse, eventTime: new Date().toISOString().replace("T", " ").slice(0, 19),
             orderLineEntries: plan.accept,
-          });
+          }));
           successful(response);
-          const accepted = await call(ctx, "GET", path);
+          const accepted = await partnerStep("Post-Accept order lookup", () => call(ctx, "GET", path));
           const confirmed = validateOrder({ ...row, orderLineIds: plan.lines }, accepted, extract(accepted), ctx, "pack");
           check(!confirmed.model || confirmed.model === plan.model, "Business model changed after Accept.");
           plan.lines = confirmed.lines;
@@ -244,8 +283,13 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
           ...(invoice ? { invoiceNumber: invoice.invoiceNumber, invoiceDate: invoice.invoiceDate,
             unitTotalAmount: invoice.unitTotalAmount, taxEntries: invoice.taxEntries } : {}) };
       });
-      const response = await call(ctx, "PUT", "/partner/v4/order/readyToDispatch",
-        { warehouse: plan.warehouse, orderLineEntries: entries });
+      // Validate warehouse ownership for both models, but omit the Omni store
+      // field for confirmed PPMP. Keep the prior wire format for untyped orders.
+      const response = await partnerStep("Ready to Dispatch (RTD)", () =>
+        call(ctx, "PUT", "/partner/v4/order/readyToDispatch/", {
+          ...(plan.model === "PPMP" ? {} : { warehouse: plan.warehouse }),
+          orderLineEntries: entries,
+        }));
       successful(response);
       const { packetId, trackingNumber } = extract(response);
       check(packetId && trackingNumber, "Myntra did not confirm packet and tracking details.");
@@ -258,8 +302,8 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
   async function ship(userId, sellerOrderId) {
     return locked(userId, sellerOrderId, "ship", async ({ tx, row, ctx, plan }) => {
       check(row.status === "DISPATCH", "Complete RTD before Ready to Ship.");
-      if (!plan.alreadyReady) successful(await call(ctx, "PUT",
-        "/partner/v4/trackingNumber/" + encodeURIComponent(row.trackingNumber) + "/readyToShip", {}));
+      if (!plan.alreadyReady) successful(await partnerStep("Ready to Ship (RTS)", () =>
+        call(ctx, "PUT", "/partner/v4/trackingNumber/" + encodeURIComponent(row.trackingNumber) + "/readyToShip")));
       return tx.myntraOrder.update({ where: { id: row.id, status: "DISPATCH", onHold: false }, data: { status: "TRANSIT" } });
     });
   }
