@@ -154,7 +154,7 @@ async function callMyntraPartnerApi(
   extraHeaders = {}
 ) {
   const buildHeaders = (token) => ({
-    "Content-Type": "application/json",
+    ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
     access_token: token,
     "x-partner-store": "MYNTRA",
     ...(connCtx.mockingPartnerName
@@ -192,6 +192,9 @@ async function callMyntraPartnerApi(
   }
 
   if (!res.ok || json?.success === false || ["ERROR", "FAILED", "FAILURE"].includes(code(json?.statusType))) {
+    if (res.status >= 500) {
+      console.error("[Myntra Partner API]", method, endpointPath, "HTTP", res.status, text?.slice(0, 500));
+    }
     const err = new Error(`Myntra API request failed (HTTP ${res.status}).`);
     err.partnerHttp = res.status;
     if (/^\d{4}$/.test(String(json?.statusCode))) err.partnerCode = Number(json.statusCode);
