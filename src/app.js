@@ -1,3 +1,4 @@
+import { notifications as snapdealNotifications } from "./modules/snapdeal/orderNotifications.js";
 import "dotenv/config";
 import express from "express";
 import cors from "cors";
@@ -6,6 +7,7 @@ import compression from "compression";
 import cookieParser from "cookie-parser";
 
 import routes from "./routes/index.routes.js";
+import snapdeal from "./modules/snapdeal/routes.js";
 import myntraOutboundRoutes from "./routes/myntraOutbound.routes.js";
 import { errorHandler } from "./middleware/error.middleware.js";
 import { activityLoggerMiddleware } from "./middleware/activityLogger.middleware.js";
@@ -57,6 +59,7 @@ app.use(
 );
 app.use(compression());
 app.use(cookieParser());
+app.use("/api/v1/snapdeal/notifications", snapdealNotifications);
 
 app.use(express.json({ limit: "500mb" }));
 app.use(express.urlencoded({ extended: true, limit: "500mb" }));
@@ -113,6 +116,8 @@ app.get("/", (req, res) => {
 
 mountSwagger(app, routes, [myntraOutboundRoutes]);
 
+// Snapdeal redirects include a credential. Keep the entire flow outside activity capture.
+app.use("/api/v1/marketplace-accounts/snapdeal", snapdeal);
 app.use("/api/v1", activityLoggerMiddleware, routes);
 app.use("/", myntraOutboundRoutes);
 app.use(errorHandler);

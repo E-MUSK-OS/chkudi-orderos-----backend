@@ -167,6 +167,7 @@
     "/dashboard/settings/upload-excel",
     "/dashboard/settings/webstore",
     "/dashboard/settings/amazon",
+    "/dashboard/settings/snapdeal",
     "/dashboard/settings/myntra",
     "/dashboard/return/myntra",
     "/dashboard/return/amazon",

@@ -18,6 +18,8 @@ model RefreshToken {
 }
 
 model User {
+  snapdealConnections SnapdealConnection[]
+  snapdealAttempts    SnapdealAttempt[]
   id                        String                    @id @default(cuid())
   fullName                  String
   email                     String                    @unique
@@ -149,6 +151,43 @@ model User {
 
   @@index([createdById])
   @@index([ownerId])
+}
+
+model SnapdealAttempt {
+  marketplaceAccountId String
+  marketplaceAccount MarketplaceAccount @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+  accountUpdatedAt DateTime
+
+  digest      String   @id
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String
+  environment String
+  identity    String
+  expiresAt   DateTime
+
+  @@index([expiresAt])
+  @@index([marketplaceAccountId])
+}
+
+model SnapdealConnection {
+  orderPoll SnapdealOrderPoll?
+  marketplaceAccountId String @unique
+  marketplaceAccount MarketplaceAccount @relation(fields: [marketplaceAccountId], references: [id], onDelete: Cascade)
+
+  id          String    @id @default(cuid())
+  userId      String
+  user        User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  workspaceId String
+  environment String
+  identity    String
+  company     String
+  encrypted   String
+  status      String
+  verifiedAt  DateTime
+  checkedAt   DateTime
+
+  @@unique([workspaceId, userId, environment, identity])
 }
 
 model UserSession {
@@ -446,10 +485,12 @@ model Warehouse {
   transferFrom  StockTransfer[]    @relation("TransferFrom")
   transferTo    StockTransfer[]    @relation("TransferTo")
   user          User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  snapdealMappings SnapdealProductMapping[]
 
   @@unique([userId, warehouseCode])
   @@unique([userId, warehouseName])
   @@index([userId])
+  @@unique([id, userId])
 }
 
 model StockTransfer {
@@ -556,6 +597,7 @@ model Product {
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
+  snapdealMappings SnapdealProductMapping[]
 
   @@unique([userId, masterSku])
 
@@ -563,6 +605,7 @@ model Product {
   @@index([category])
   @@index([brand])
   @@index([asin])
+  @@unique([id, userId])
 }
 
 model ProductAttribute {
@@ -604,10 +647,12 @@ model ProductVariant {
   user               User?                     @relation(fields: [userId], references: [id], onDelete: Cascade)
   attributes         ProductVariantAttribute[]
   stockTransferItems StockTransferItem[]
+  snapdealMappings SnapdealProductMapping[]
 
   @@unique([productId, variantSku])
   @@index([productId])
   @@index([userId])
+  @@unique([id, productId, userId])
 }
 
 model ProductVariantAttribute {
@@ -899,10 +944,12 @@ model ProductInventory {
   productVariant        ProductVariant @relation(fields: [productVariantId], references: [id], onDelete: Cascade)
   user                  User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   warehouse             Warehouse      @relation(fields: [warehouseId], references: [id], onDelete: Cascade)
+  snapdealMappings SnapdealProductMapping[]
 
   @@unique([productVariantId, warehouseId])
   @@index([userId])
   @@index([availableStock])
+  @@unique([productVariantId, warehouseId, userId])
 }
 
 model SkuMapping {
@@ -951,11 +998,15 @@ model Marketplace {
   updatedAt           DateTime             @updatedAt
   displayOrder        Int                  @default(0)
   marketplaceAccounts MarketplaceAccount[] @relation("MarketplaceToAccount")
+  snapdealConfigurations SnapdealSellerConfiguration[]
 
   @@index([marketplaceCode])
+  @@unique([id, marketplaceCode])
 }
 
 model MarketplaceAccount {
+  snapdealAttempts SnapdealAttempt[]
+  snapdealConnection SnapdealConnection?
   id               String                      @id @default(cuid())
   userId           String
   marketplaceId    String
@@ -978,11 +1029,13 @@ model MarketplaceAccount {
   vendorInventory  VendorInventory[]
   vendorSales      VendorSales[]
   notificationSubscriptions AmazonNotificationSubscription[]
+  snapdealConfigurations SnapdealSellerConfiguration[]
 
   @@unique([userId, marketplaceId, sellerCode])
   @@index([userId])
   @@index([marketplaceId])
   @@index([amazonSellerId])
+  @@unique([id, userId, marketplaceId])
 }
 
 model VendorInventory {
@@ -1077,6 +1130,7 @@ model Order {
   marketplaceAccount   MarketplaceAccount? @relation(fields: [marketplaceAccountId], references: [id])
   user                 User                @relation(fields: [userId], references: [id], onDelete: Cascade)
   items                OrderItem[]
+  snapdealData SnapdealOrderData?
 
   @@unique([userId, orderNumber])
   @@index([userId])
@@ -1086,6 +1140,7 @@ model Order {
   @@index([trackingId])
   @@index([marketplaceAccountId])
   @@index([amazonOrderStatus])
+  @@unique([id, userId, marketplaceAccountId])
 }
 
 model OrderItem {
@@ -1107,12 +1162,14 @@ model OrderItem {
   updatedAt           DateTime        @updatedAt
   order               Order           @relation(fields: [orderId], references: [id], onDelete: Cascade)
   productVariant      ProductVariant? @relation(fields: [productVariantId], references: [id])
+  snapdealData SnapdealOrderItemData?
 
   @@index([orderId])
   @@index([productVariantId])
   @@index([sku])
   @@index([asin])
   @@index([amazonOrderItemCode])
+  @@unique([id, orderId])
 }
 
 model LabelTemplate {
@@ -3884,4 +3941,203 @@ model UserActivityLog {
   @@index([workspaceId, action, createdAt])
   @@index([workspaceId, module, createdAt])
   @@index([expiresAt])
+}
+
+model SnapdealSellerConfiguration {
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  marketplaceId        String
+  marketplaceCode      String                   @default("SNAPDEAL")
+  sellerIdentity       String
+  // Per-mode fulfilmentModelCode, invoiceOption and specialPanelAccess from /seller/config.
+  fulfilmentModes      Json                     @default("[]")
+  fetchedAt            DateTime?                @db.Timestamptz(3)
+  account              MarketplaceAccount       @relation(fields: [marketplaceAccountId, workspaceId, marketplaceId], references: [id, userId, marketplaceId], onDelete: Cascade, onUpdate: Restrict)
+  marketplace          Marketplace              @relation(fields: [marketplaceId, marketplaceCode], references: [id, marketplaceCode], onDelete: Restrict, onUpdate: Restrict)
+  orders               SnapdealOrderData[]
+  mappings             SnapdealProductMapping[]
+  jobs                 SnapdealFeedJob[]
+  logs                 SnapdealSyncLog[]
+  events               SnapdealWebhookEvent[]
+
+  @@id([workspaceId, marketplaceAccountId, environment])
+  @@unique([workspaceId, environment, sellerIdentity])
+  @@index([marketplaceAccountId])
+}
+
+model SnapdealOrderData {
+  centreCode String?
+  shippedDate DateTime? @db.Timestamptz(3)
+  courierCode String?
+  orderId              String                      @id
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  packageReferenceCode String
+  manifestCode         String?
+  manifestByDate       DateTime?                   @db.Timestamptz(3)
+  invoiceNumber        String?
+  sourceUpdatedAt      DateTime                    @db.Timestamptz(3)
+  order                Order                       @relation(fields: [orderId, workspaceId, marketplaceAccountId], references: [id, userId, marketplaceAccountId], onDelete: Cascade, onUpdate: Restrict)
+  seller               SnapdealSellerConfiguration @relation(fields: [workspaceId, marketplaceAccountId, environment], references: [workspaceId, marketplaceAccountId, environment], onDelete: Cascade, onUpdate: Restrict)
+  items                SnapdealOrderItemData[]
+
+  @@unique([orderId, workspaceId, marketplaceAccountId])
+  @@unique([workspaceId, marketplaceAccountId, environment, packageReferenceCode], map: "sd_packageReferenceCode_key")
+  @@unique([workspaceId, marketplaceAccountId, environment, orderId], map: "sd_orderId_key")
+}
+
+model SnapdealOrderItemData {
+  cancellationReason String?
+  cancelled Boolean @default(false)
+  completed Boolean @default(false)
+  orderItemId          String                 @id
+  orderId              String
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  suborderCode         String
+  siReferenceCode      String?
+  orderCode            String?
+  siStatusCode String?
+  supc                 String
+  price                Decimal                @db.Decimal(21, 2)
+  mrp                  Decimal?               @db.Decimal(21, 2)
+  sourceUpdatedAt      DateTime               @db.Timestamptz(3)
+  item                 OrderItem              @relation(fields: [orderItemId, orderId], references: [id, orderId], onDelete: Cascade, onUpdate: Restrict)
+  sellerPackage        SnapdealOrderData      @relation(fields: [workspaceId, marketplaceAccountId, environment, orderId], references: [workspaceId, marketplaceAccountId, environment, orderId], onDelete: Cascade, onUpdate: Restrict)
+
+  @@unique([orderItemId, orderId])
+  @@unique([workspaceId, marketplaceAccountId, environment, suborderCode], map: "sd_suborderCode_key")
+  @@unique([workspaceId, marketplaceAccountId, environment, siReferenceCode], map: "sd_siReferenceCode_key")
+  @@index([orderId])
+}
+
+model SnapdealProductMapping {
+  // Last observed remote listing, independent of local stock and outbound feeds.
+  remoteInventory      Int?
+  remoteMrp            Decimal? @db.Decimal(21, 2)
+  remoteSellingPrice   Decimal? @db.Decimal(21, 2)
+  inventoryCheckedAt   DateTime? @db.Timestamptz(3)
+  pricingCheckedAt     DateTime? @db.Timestamptz(3)
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  supc                 String
+  sellerSku            String
+  productId            String
+  productVariantId     String
+  warehouseId          String?
+  seller               SnapdealSellerConfiguration @relation(fields: [workspaceId, marketplaceAccountId, environment], references: [workspaceId, marketplaceAccountId, environment], onDelete: Cascade, onUpdate: Restrict)
+  product              Product                     @relation(fields: [productId, workspaceId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
+  variant              ProductVariant              @relation(fields: [productVariantId, productId, workspaceId], references: [id, productId, userId], onDelete: Restrict, onUpdate: Restrict)
+  warehouse            Warehouse?                  @relation(fields: [warehouseId, workspaceId], references: [id, userId], onDelete: Restrict, onUpdate: Restrict)
+  inventory            ProductInventory?           @relation(fields: [productVariantId, warehouseId, workspaceId], references: [productVariantId, warehouseId, userId], onDelete: Restrict, onUpdate: Restrict)
+  lines                SnapdealFeedLine[]
+
+  @@id([workspaceId, marketplaceAccountId, environment, supc])
+  @@unique([workspaceId, marketplaceAccountId, environment, sellerSku], map: "sd_sellerSku_key")
+  @@index([productVariantId, warehouseId])
+}
+
+enum SnapdealFeedKind {
+  INVENTORY
+  PRICING
+}
+
+enum SnapdealSyncState {
+  QUEUED
+  RUNNING
+  SUBMITTED
+  SUCCEEDED
+  PARTIAL
+  FAILED
+}
+
+model SnapdealFeedJob {
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  kind                 SnapdealFeedKind
+  requestKey           String
+  uploadId             String?
+  state                SnapdealSyncState           @default(QUEUED)
+  createdAt            DateTime                    @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime                    @updatedAt @db.Timestamptz(3)
+  seller               SnapdealSellerConfiguration @relation(fields: [workspaceId, marketplaceAccountId, environment], references: [workspaceId, marketplaceAccountId, environment], onDelete: Cascade, onUpdate: Restrict)
+  lines                SnapdealFeedLine[]
+
+  @@id([workspaceId, marketplaceAccountId, environment, kind, requestKey])
+  @@unique([workspaceId, marketplaceAccountId, environment, kind, uploadId])
+  @@index([workspaceId, marketplaceAccountId, environment, state, createdAt])
+}
+
+model SnapdealFeedLine {
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  kind                 SnapdealFeedKind
+  requestKey           String
+  supc                 String
+  // Historical outbound values, never a stock balance.
+  availableInventory   Int?
+  mrp                  Decimal?               @db.Decimal(21, 2)
+  sellingPrice         Decimal?               @db.Decimal(21, 2)
+  state                SnapdealSyncState      @default(QUEUED)
+  job                  SnapdealFeedJob        @relation(fields: [workspaceId, marketplaceAccountId, environment, kind, requestKey], references: [workspaceId, marketplaceAccountId, environment, kind, requestKey], onDelete: Cascade, onUpdate: Restrict, map: "sd_line_job_fk")
+  mapping              SnapdealProductMapping @relation(fields: [workspaceId, marketplaceAccountId, environment, supc], references: [workspaceId, marketplaceAccountId, environment, supc], onDelete: Restrict, onUpdate: Restrict, map: "sd_line_mapping_fk")
+
+  @@id([workspaceId, marketplaceAccountId, environment, kind, requestKey, supc])
+  @@index([workspaceId, marketplaceAccountId, environment, supc])
+}
+
+model SnapdealSyncLog {
+  orderProgress Json?
+  grantId              String?
+  errorCode            String?
+  httpStatus           Int?
+  unlinked             Int @default(0)
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  operation            String
+  runKey               String
+  state                SnapdealSyncState           @default(RUNNING)
+  startedAt            DateTime                    @default(now()) @db.Timestamptz(3)
+  finishedAt           DateTime?                   @db.Timestamptz(3)
+  processed            Int                         @default(0)
+  failed               Int                         @default(0)
+  seller               SnapdealSellerConfiguration @relation(fields: [workspaceId, marketplaceAccountId, environment], references: [workspaceId, marketplaceAccountId, environment], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([workspaceId, marketplaceAccountId, environment, operation, runKey])
+  @@index([workspaceId, marketplaceAccountId, environment, startedAt])
+}
+
+// Only verified seller notifications, never subscription confirmations.
+model SnapdealWebhookEvent {
+  workspaceId          String
+  marketplaceAccountId String
+  environment          MarketplaceEnvironment
+  topicArn             String
+  messageId            String
+  notificationType     String
+  receivedAt           DateTime                    @default(now()) @db.Timestamptz(3)
+  processedAt          DateTime?                   @db.Timestamptz(3)
+  seller               SnapdealSellerConfiguration @relation(fields: [workspaceId, marketplaceAccountId, environment], references: [workspaceId, marketplaceAccountId, environment], onDelete: Cascade, onUpdate: Restrict)
+
+  @@id([workspaceId, marketplaceAccountId, environment, topicArn, messageId])
+  @@index([workspaceId, marketplaceAccountId, environment, processedAt, receivedAt])
+}
+
+model SnapdealOrderPoll {
+  grantId String @id
+  grant SnapdealConnection @relation(fields: [grantId], references: [id], onDelete: Cascade)
+  intervalMinutes Int?
+  nextRunAt DateTime? @db.Timestamptz(3)
+  leaseUntil DateTime? @db.Timestamptz(3)
+  leaseOwner String?
+  cursors Json @default("{}")
+  notificationPending Boolean @default(false)
+  @@index([nextRunAt])
 }

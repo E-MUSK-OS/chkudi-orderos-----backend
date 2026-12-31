@@ -26,7 +26,7 @@ export const verifyMyntraWebhookAuth = async (req, res, next) => {
     }
 
     if (providedKey) {
-      if (configuredKey && providedKey !== configuredKey) {
+      if (!configuredKey || providedKey !== configuredKey) {
         return res.status(401).json({
           success: false,
           message: "Invalid x-api-key for Myntra webhook.",
@@ -45,7 +45,7 @@ export const verifyMyntraWebhookAuth = async (req, res, next) => {
         include: { connection: true },
       });
 
-      const matched = accounts.some((acc) => {
+      const matched = accounts.find((acc) => {
         const meta = acc?.connection?.tokenMetadata;
         const creds = acc?.connection?.credentials;
         const storedToken =
@@ -60,6 +60,7 @@ export const verifyMyntraWebhookAuth = async (req, res, next) => {
           message: "Invalid access_token for Myntra webhook.",
         });
       }
+      req.myntraOwner = { userId: matched.userId, marketplaceAccountId: matched.id };
       return next();
     }
 

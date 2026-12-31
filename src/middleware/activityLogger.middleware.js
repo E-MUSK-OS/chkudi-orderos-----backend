@@ -171,6 +171,10 @@ const RAW_SQL_ROUTES = [
 ];
 
 const SKIP_EXACT_OR_PREFIX_PATHS = [
+  // These endpoints exchange customer details and raw invoice documents.
+  "/myntra-orders",
+  "/storefront/v4",
+  "/failureinventory",
   // OAuth codes, state and browser verifiers must stay out of generic request logs.
   "/amazon/connect/start",
   "/amazon/connect/complete",

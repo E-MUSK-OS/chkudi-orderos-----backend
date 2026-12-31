@@ -18,7 +18,7 @@ router.use("/failureinventory", verifyMyntraWebhookAuth);
 const handleDownloadInvoice = async (req, res, next) => {
   try {
     const { packetId } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const doc = await handleMyntraOutboundDownloadInvoiceService(
       packetId,
       queryUserId
@@ -51,7 +51,7 @@ router.post("/storefront/v4/packet/downloadinvoice/:packetId", handleDownloadInv
 const handlePacketEvent = (eventType) => async (req, res, next) => {
   try {
     const { packetId } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const payload = { ...(req.body || {}), ...(req.query || {}) };
     const result = await handleMyntraOutboundPacketEventService(
       packetId,
@@ -81,7 +81,7 @@ for (const evt of ["delivered", "lost", "shipped"]) {
 const handleCreateOrder = async (req, res, next) => {
   try {
     const { sellerorderId } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const payload = { ...(req.body || {}), ...(req.query || {}) };
     const result = await handleMyntraOutboundOrderCreateService(
       sellerorderId,
@@ -114,7 +114,7 @@ const EVENT_TYPE_MAP = {
 const handleUpdateOrder = async (req, res, next) => {
   try {
     const { sellerorderId, EventType } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const normalizedKey = String(EventType || "").trim().toLowerCase();
     const mappedEvent = EVENT_TYPE_MAP[normalizedKey] || normalizedKey;
     const payload = {
@@ -158,7 +158,7 @@ router.post("/failureinventory/update", (req, res) => {
 router.post("/storefront/v4/return/:id", async (req, res, next) => {
   try {
     const { id } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const eventType = String(id || "").startsWith("cou_")
       ? "rto-return"
       : "rtv-return";
@@ -184,7 +184,7 @@ router.post("/storefront/v4/return/:id", async (req, res, next) => {
 router.put("/storefront/v4/return/:returnId/update", async (req, res, next) => {
   try {
     const { returnId } = req.params;
-    const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+    const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
     const result = await handleMyntraOutboundReturnEventService(
       returnId,
       "return-update",

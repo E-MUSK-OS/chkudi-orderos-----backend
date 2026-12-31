@@ -1,6 +1,10 @@
 export const errorHandler = (err, req, res, next) => {
   if (!err?.statusCode || err.statusCode >= 500) {
-    console.error(err);
+    if (/\/(myntra-orders|storefront\/v4|failureinventory)(\/|$)/i.test(req.path || "")) {
+      console.error("Myntra request failed", { statusCode: err?.statusCode || 500 });
+    } else {
+      console.error(err);
+    }
   }
 
   // Handle Zod validation errors cleanly

@@ -1,3 +1,4 @@
+import { startOrderPoller } from "./modules/snapdeal/poller.js";
 import "dotenv/config";
 
 import { createServer } from "http";
@@ -33,6 +34,7 @@ initSocket(io);
 
 initAmazonQueue().catch((err) => console.warn("Failed to init Amazon Queue:", err.message));
 startAmazonCrons();
+startOrderPoller();
 
 registerAuthenticatedSocketHandlers(io, "👤");
 

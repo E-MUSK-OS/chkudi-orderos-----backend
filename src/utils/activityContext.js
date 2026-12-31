@@ -63,6 +63,8 @@ export const SKIP_PRISMA_LOG_MODELS = new Set([
   "RefreshToken",
   "RememberMeToken",
   "EmailOtp",
+  "MyntraOrder",
+  "MyntraReturn",
 ]);
 
 export function formatFieldLabel(key) {

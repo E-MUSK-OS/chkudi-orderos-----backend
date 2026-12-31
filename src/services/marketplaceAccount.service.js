@@ -183,6 +183,12 @@ export const updateMarketplaceAccountService = async (
   // Duplicate Seller Code
   // ======================================================
 
+  if (account.marketplace.marketplaceCode === "SNAPDEAL" && account.connectionStatus !== "NOT_CONNECTED" &&
+      ((data.marketplaceId && data.marketplaceId !== account.marketplaceId) ||
+       (data.sellerCode && data.sellerCode !== account.sellerCode))) {
+    throw new Error("Disconnect Snapdeal before changing the marketplace or seller code.");
+  }
+
   if ((data.marketplaceId && data.marketplaceId !== account.marketplaceId && (account.connection || account.amazonSellerId)) ||
       (account.marketplace.marketplaceCode === "AMAZON" && (account.connection || account.amazonSellerId) &&
        data.sellerCode && data.sellerCode !== account.sellerCode)) {
@@ -273,6 +279,7 @@ export const connectMyntraAccountService = async (
     throw new Error("Unauthorized.");
   }
 
+  if (account.marketplace.marketplaceCode === "SNAPDEAL") throw new Error("Use Snapdeal authorization.");
   if (account.marketplace.marketplaceCode === "AMAZON") throw new Error("Use private Amazon authorization.");
 
   // 1. Primary Myntra Integration Endpoints
@@ -299,7 +306,6 @@ export const connectMyntraAccountService = async (
 
   for (const domain of candidateDomains) {
     try {
-      console.log(`[Myntra API] Step 1: Calling ${domain}/authorization/generate_token with merchant_id=${merchantId}`);
 
       // Step A: Call /authorization/generate_token
       const genResponse = await fetch(`${domain}/authorization/generate_token`, {
@@ -312,22 +318,12 @@ export const connectMyntraAccountService = async (
         body: JSON.stringify({ merchant_id: merchantId }),
       });
 
-      console.log(`[Myntra API] ${domain}/authorization/generate_token returned HTTP ${genResponse.status}`);
 
       const genAccessToken = genResponse.headers.get("access_token");
       const genRefreshToken = genResponse.headers.get("refresh_token");
 
       if (!genResponse.ok || !genAccessToken) {
-        let errMsg = "Invalid credentials";
-        try {
-          const errJson = await genResponse.json();
-          errMsg = errJson.statusMessage || errJson.message || errJson.error_code || errMsg;
-        } catch {
-          const errText = await genResponse.text();
-          if (errText) errMsg = errText.slice(0, 150);
-        }
-        console.warn(`[Myntra API] ${domain} failed: ${errMsg}`);
-        lastError = errMsg;
+        lastError = `Myntra authentication failed (HTTP ${genResponse.status}).`;
         continue; // Try next gateway if this one rejected test mock credentials
       }
 
@@ -338,7 +334,6 @@ export const connectMyntraAccountService = async (
       // Step B: Call /authorization/refresh_token
       if (refreshToken) {
         try {
-          console.log(`[Myntra API] Step 2: Calling ${domain}/authorization/refresh_token with refresh_token & merchant_id=${merchantId}`);
 
           const refResponse = await fetch(`${domain}/authorization/refresh_token`, {
             method: "POST",
@@ -350,7 +345,6 @@ export const connectMyntraAccountService = async (
             body: JSON.stringify({ merchant_id: merchantId }),
           });
 
-          console.log(`[Myntra API] ${domain}/authorization/refresh_token returned HTTP ${refResponse.status}`);
 
           const refAccessToken = refResponse.headers.get("access_token");
           const refRefreshToken = refResponse.headers.get("refresh_token");
@@ -358,17 +352,15 @@ export const connectMyntraAccountService = async (
           if (refResponse.ok && refAccessToken) {
             accessToken = refAccessToken;
             refreshToken = refRefreshToken || refreshToken;
-            console.log(`[Myntra API] Successfully refreshed tokens from ${domain}!`);
           }
-        } catch (refErr) {
-          console.warn("[Myntra API] Warning calling refresh_token:", refErr.message);
+        } catch {
+          console.warn("[Myntra API] Could not refresh token.");
         }
       }
 
       break; // Successfully completed authorization flow
-    } catch (domainErr) {
-      lastError = domainErr.message;
-      console.error(`[Myntra API] Error contacting ${domain}:`, domainErr.message);
+    } catch {
+      lastError = "Unable to contact Myntra authentication service.";
     }
   }
 
@@ -474,6 +466,7 @@ export const disconnectMarketplaceAccountService = async (id, userId) => {
     throw new Error("Unauthorized.");
   }
 
+  if (account.marketplace.marketplaceCode === "SNAPDEAL") throw new Error("Use Snapdeal disconnect.");
   if (account.marketplace.marketplaceCode === "AMAZON") {
     const { disconnectAmazonAccount } = await import("../modules/amazon/auth/amazonAuth.service.js");
     await disconnectAmazonAccount(userId, id);
@@ -624,10 +617,7 @@ export const refreshMyntraToken = async (connectionContext) => {
     newRefreshToken = genRes.headers.get("refresh_token") || newRefreshToken;
 
     if (!genRes.ok || !newAccessToken) {
-      const errText = await genRes.text().catch(() => "");
-      throw new Error(
-        `Myntra token refresh & generate_token failed (${genRes.status}) on ${gateway}${errText ? `: ${errText.slice(0, 150)}` : ""}`
-      );
+      throw new Error(`Myntra token refresh failed (HTTP ${genRes.status}).`);
     }
   }
 

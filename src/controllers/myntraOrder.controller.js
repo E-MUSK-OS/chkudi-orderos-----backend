@@ -121,7 +121,7 @@ export const triggerMyntraMockOrderController = async (req, res, next) => {
 export const receiveMyntraWebhookController = (eventType) => {
   return async (req, res, next) => {
     try {
-      const queryUserId = req.query?.userId ? String(req.query.userId) : null;
+      const queryUserId = req.myntraOwner ?? (req.query?.userId ? String(req.query.userId) : null);
       const result = await handleMyntraWebhookService(
         eventType,
         req.body || {},
