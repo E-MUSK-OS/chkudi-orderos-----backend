@@ -27,6 +27,7 @@ import {
   listMyntraOrdersController,
   overrideMyntraDiscountController,
   processMyntraPickingController,
+  myntraDispatchPacketsController,
   readyToDispatchMyntraOrderController,
   readyToShipMyntraTrackingController,
   receiveMyntraWebhookController,
@@ -58,6 +59,7 @@ const partnerRouter = Router();
 router.get("/", verifyJWT, listMyntraOrdersController);
 router.patch("/status", verifyJWT, updateMyntraOrdersStatusController);
 router.post("/process-picking", verifyJWT, processMyntraPickingController);
+router.post("/dispatch-packets", verifyJWT, myntraDispatchPacketsController);
 router.post("/fetch-documents", verifyJWT, fetchMyntraDocumentsController);
 router.post("/fetch-by-id", verifyJWT, fetchMyntraOrderByIdController);
 router.post("/fetch-by-packet", verifyJWT, fetchMyntraOrderByPacketIdController);

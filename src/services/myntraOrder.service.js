@@ -1208,6 +1208,8 @@ export const updateMyntraOrdersStatusService = async (userId, { sellerOrderIds, 
   throw Object.assign(new Error("Invalid transition. Use process-picking for RTD."), { statusCode: 400 });
 };
 
+export const myntraDispatchPacketsService = (userId, input) => flow.packets(userId, input);
+
 export const processMyntraPickingService = (userId, { sellerOrderIds, tagLoopId, sellerInvoice }) =>
   flow.process(userId, { sellerOrderIds, tagLoopId, sellerInvoice });
 

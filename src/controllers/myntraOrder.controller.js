@@ -19,6 +19,7 @@ import {
   listMyntraOrdersService,
   overrideMyntraDiscountService,
   processMyntraPickingService,
+  myntraDispatchPacketsService,
   readyToDispatchMyntraOrderService,
   readyToShipMyntraTrackingService,
   registerMyntraFailureInventoryCallbackService,
@@ -346,6 +347,15 @@ export const updateMyntraMockReturnController = async (req, res, next) => {
 export const updateMyntraOrdersStatusController = async (req, res, next) => {
   try {
     const data = await updateMyntraOrdersStatusService(req.user.id, req.body || {});
+    return res.status(200).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+};
+
+export const myntraDispatchPacketsController = async (req, res, next) => {
+  try {
+    const data = await myntraDispatchPacketsService(req.user.id, req.body || {});
     return res.status(200).json({ success: true, data });
   } catch (err) {
     next(err);

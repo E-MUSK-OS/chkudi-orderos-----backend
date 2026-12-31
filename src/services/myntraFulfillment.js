@@ -325,10 +325,11 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
     return validateOrder({ ...row, orderLineIds: lines }, packet, fields, ctx, "ship").alreadyReady;
   }
 
-  async function ship(userId, sellerOrderId, resumed = true) {
+  async function ship(userId, sellerOrderId, resumed = true, verifyOnly = false) {
     return locked(userId, sellerOrderId, "ship", async ({ tx, row, ctx, plan }) => {
       check(row.status === "DISPATCH", "Complete RTD before Ready to Ship.");
       const verified = plan.alreadyReady || (resumed && await packetReady(ctx, row, plan.lines));
+      if (verifyOnly && !verified) return row;
       if (!verified) {
         try {
           successful(await partnerStep("Ready to Ship (RTS)", () =>
@@ -362,5 +363,18 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
     });
     return { processedOrders: results, processedCount: results.length, failures };
   }
-  return { pick, pack, ship, process, batch };
+  // Separate packet preparation and status checks from the explicit RTS command.
+  // A check must never create a packet, claim tags or send a partner PUT.
+  async function packets(userId, { action, sellerOrderIds, tagLoopId }) {
+    check(action === "CHECK" || action === "PREPARE", "Choose CHECK or PREPARE.");
+    const { results, failures } = await batch(sellerOrderIds, async sellerOrderId => {
+      const row = action === "CHECK"
+        ? await ship(userId, sellerOrderId, true, true)
+        : await pack(userId, sellerOrderId, { tagLoopId });
+      return { sellerOrderId, status: row.status, packetId: row.packetId,
+        trackingNumber: row.trackingNumber, assignedTag: row.rawPayload?.assignedTag ?? null };
+    });
+    return { orders: results, failures };
+  }
+  return { pick, pack, ship, process, batch, packets };
 }
