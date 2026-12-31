@@ -82,6 +82,11 @@ beforeEach(() => {
     const body = options.body && JSON.parse(options.body);
     calls.push({ path, body, account: options.headers.access_token });
     const key = path.split("/")[4];
+    if (path === "/partner/v4/packet/packet") {
+      const order = clone(upstream.one);
+      order.status = "PACKED";
+      return Response.json(order);
+    }
     if (path.includes("/packet/")) return new Response("%PDF-1.4 %%EOF");
     if (options.method === "GET") {
       if (!upstream[key]) throw new Error("sensitive upstream data");
@@ -317,4 +322,64 @@ test("RTD sends per-line tags, resumes RTS without another RTD and fetches packe
   assert.deepEqual(requests[0].body.orderLineEntries.map(l => l.tagLoopId), [undefined, "T1"]);
   assert.equal(processedOrders[0].shippingLabelDocument.contentType, "application/pdf");
   assert.ok(processedOrders[0].invoiceDocument.base64);
+});
+
+for (const state of ["SHIPPED", "PACKED", "LOST", "mismatch", "unavailable"]) {
+  test("RTS HTTP 500 verifies the same packet without repeating the PUT - " + state, async () => {
+    seed()[0].tagloopRequired = true;
+    await pick("one");
+    const original = globalThis.fetch;
+    let attempts = 0;
+    globalThis.fetch = async (url, options) => {
+      if (url.endsWith("/readyToShip")) {
+        attempts++;
+        return new Response("sensitive upstream content", { status: 500 });
+      }
+      if (url.endsWith("/packet/packet")) {
+        assert.equal(options.headers.access_token, "sellerA");
+        if (state === "unavailable") throw new Error("private");
+        const packet = clone(upstream.one);
+        packet.status = state === "mismatch" ? "SHIPPED" : state;
+        packet.orderLineEntries[0].status_code = packet.status;
+        if (state === "mismatch") packet.trackingNumber = "different";
+        return Response.json(packet);
+      }
+      return original(url, options);
+    };
+    if (state === "SHIPPED") {
+      await processOrders();
+      assert.equal(db.orders.one.status, "TRANSIT");
+    } else {
+      await assert.rejects(processOrders(), e => {
+        assert.equal(e.statusCode, 502);
+        assert.match(e.message, /HTTP 500.*RTD is saved/);
+        assert.doesNotMatch(e.message, /private|sensitive/);
+        return true;
+      });
+      assert.equal(db.orders.one.status, "DISPATCH");
+    }
+    assert.equal(attempts, 1);
+    assert.equal(db.tags[0].status, "USED");
+    assert.equal(calls.filter(c => c.path.endsWith("/readyToDispatch/")).length, 1);
+  });
+}
+
+test("retry checks the packet before another RTS even if order GET still reports packed", async () => {
+  seed();
+  await pick("one");
+  failShip = true;
+  await assert.rejects(processOrders());
+  const original = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    if (url.endsWith("/packet/packet")) {
+      const packet = clone(upstream.one);
+      packet.status = "Shipped";
+      packet.orderLineEntries[0].status_code = "SH";
+      return Response.json(packet);
+    }
+    return original(url, options);
+  };
+  await processOrders();
+  assert.equal(db.orders.one.status, "TRANSIT");
+  assert.equal(calls.filter(c => c.path.endsWith("/readyToShip")).length, 1);
 });

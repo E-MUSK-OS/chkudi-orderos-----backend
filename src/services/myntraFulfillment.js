@@ -10,6 +10,8 @@ export const needsTag = item => [item?.tagloopRequired, item?.tagLoopRequired,
 export const cancelled = value => ["CANCELLED", "CANCELED", "CN", "CA"].includes(code(value));
 const packed = ["PK", "PACKED", "RTD", "READY_TO_DISPATCH"];
 const ready = ["RTS", "READY_TO_SHIP"];
+const shipped = ["SH", "SHIPPED", "DL", "DELIVERED"];
+const confirmedStates = [...ready, ...shipped];
 const work = ["WP", "WORK_IN_PROGRESS"];
 const id = value => typeof value === "string" || Number.isSafeInteger(value)
   ? String(value).trim() : "";
@@ -49,9 +51,13 @@ async function partnerStep(label, run) {
       .filter(Boolean).join(", ");
     const reason = dispatchErrors.get(partnerCode) ||
       ([401, 403, 477].includes(partnerHttp) ? "Check the seller connection." :
+        partnerHttp >= 500 ? "Myntra returned a server error." :
         error.name === "TimeoutError" ? "Timed out. Verify the order before retrying." :
         "Check the seller connection and current order state.");
-    check(false, `${label} failed${context ? " (" + context + ")" : ""}. ${reason}`);
+    const uncertain = !partnerHttp || partnerHttp >= 500;
+    throw Object.assign(new Error(`${label} failed${context ? " (" + context + ")" : ""}. ${reason}`), {
+      fulfillment: true, statusCode: uncertain ? 502 : 409, uncertain, partnerCode,
+    });
   }
 }
 
@@ -90,8 +96,10 @@ export function validateOrder(row, fresh, fields, connection, stage) {
   const credentials = connection.connection?.credentials || {};
   const merchant = root.merchantId ?? root.merchant_id;
   check(!merchant || id(merchant) === id(connection.merchantId), "Seller identity mismatch.");
+  const shipping = stage === "ship";
+  const pastShipment = shipping && lines.every(line => shipped.includes(lineCode(line)));
   check(!root.cancelledOn && !root.canceledOn && !root.cancelled && !root.canceled &&
-    !root.shippedOn && !root.deliveredOn && (stage === "ship" || !root.packedOn),
+    (pastShipment || (!root.shippedOn && !root.deliveredOn)) && (shipping || !root.packedOn),
     "Order already cancelled or fulfilled.");
   const model = resolveBusinessModel(row, fresh, lines, credentials);
   const warehouse = fields.warehouse;
@@ -100,8 +108,7 @@ export function validateOrder(row, fresh, fields, connection, stage) {
     (!credentials.warehouseCode || credentials.warehouseCode === warehouse) &&
     (!Array.isArray(credentials.warehouseCodes) || credentials.warehouseCodes.includes(warehouse)),
     "Warehouse does not match the seller order.");
-  const shipping = stage === "ship";
-  const allowed = shipping ? [...packed, ...ready] :
+  const allowed = shipping ? [...packed, ...confirmedStates] :
     [...work, ...(model === "OMNI" && stage === "pick" ? ["AP"] : [])];
   check(!row.onHold && !held(root) && !fields.onHold, "Order is on hold.");
   for (const status of [root.status, root.orderStatus, root.status_code].filter(Boolean)) {
@@ -116,7 +123,7 @@ export function validateOrder(row, fresh, fields, connection, stage) {
     check(key && !["0", "NULL", "UNDEFINED"].includes(code(key)) && !seen.has(key), "Missing or duplicate Myntra order line ID.");
     seen.add(key);
     check(!held(line) && !line.cancelledOn && !line.canceledOn && !line.cancelled && !line.canceled &&
-      !line.shippedOn && !line.deliveredOn && allowed.includes(lineCode(line)) &&
+      (pastShipment || (!line.shippedOn && !line.deliveredOn)) && allowed.includes(lineCode(line)) &&
       (!line.status || allowed.includes(code(line.status))),
       "Held, cancelled or ineligible Myntra order line.");
     check((line.warehouse ?? root.warehouse ?? root.warehouseCode ?? root.storeCode ?? root.store_code) === warehouse &&
@@ -137,10 +144,16 @@ export function validateOrder(row, fresh, fields, connection, stage) {
   if (shipping) {
     check(fields.packetId === row.packetId && row.trackingNumber &&
       (!fields.trackingNumber || fields.trackingNumber === row.trackingNumber), "Missing or mismatched packet.");
-    check(lines.every(l => ready.includes(lineCode(l))) || lines.every(l => packed.includes(lineCode(l))),
+    const isReady = lines.every(l => confirmedStates.includes(lineCode(l)));
+    for (const value of [root.status, root.orderStatus, root.status_code, ...lines.map(l => l.status)].map(code)) {
+      if (packed.includes(value) || confirmedStates.includes(value)) {
+        check(confirmedStates.includes(value) === isReady, "Conflicting shipment states.");
+      }
+    }
+    check(isReady || lines.every(l => packed.includes(lineCode(l))),
       "Mixed packet states.");
   }
-  return { model, warehouse, lines, accept, alreadyReady: ready.includes(lineCode(lines[0])) };
+  return { model, warehouse, lines, accept, alreadyReady: confirmedStates.includes(lineCode(lines[0])) };
 }
 
 function successful(response) {
@@ -168,27 +181,29 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
           !fields.onHold && fields.status !== "CANCELLED", "Cannot confirm previous dispatch.");
         if (stage === "pack" || row.status === "TRANSIT") {
           validateOrder(row, fresh, fields, ctx, "ship");
-          return row;
+          return { ...row, resumed: true };
         }
       }
       const plan = validateOrder(row, fresh, fields, ctx, stage);
       return action({ tx, row, ctx, path, plan, fields, root: rootOf(fresh) });
-    }, { timeout: 30000 });
+    }, { timeout: stage === "ship" ? 40000 : 30000 });
   }
 
   async function batch(ids, run) {
     check(Array.isArray(ids) && ids.length && ids.every(v => id(v)), "Select valid Myntra orders.");
     const results = [], failures = [];
+    let firstFailureStatus;
     for (const sellerOrderId of new Set(ids.map(id))) {
       try {
         results.push(await run(sellerOrderId));
       } catch (error) {
+        firstFailureStatus ??= error.statusCode === 502 ? 502 : 409;
         const dbCode = /^P[0-9]{4}$/.test(error.code) ? ` (${error.code})` : "";
         failures.push({ sellerOrderId, message: error.fulfillment ? error.message :
           `Order processing failed locally${dbCode}. Verify the order and TagLoop before retrying.` });
       }
     }
-    if (!results.length) check(false, failures[0].message);
+    if (!results.length) throw Object.assign(new Error(failures[0].message), { statusCode: firstFailureStatus, fulfillment: true });
     return { results, failures };
   }
 
@@ -299,11 +314,41 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
     });
   }
 
-  async function ship(userId, sellerOrderId) {
+  async function packetReady(ctx, row, lines) {
+    const packet = await partnerStep("Myntra packet verification", () =>
+      call(ctx, "GET", "/partner/v4/packet/" + encodeURIComponent(row.packetId)));
+    const fields = extract(packet);
+    const state = code(rootOf(packet).status);
+    check(fields.trackingNumber === row.trackingNumber &&
+      (packed.includes(state) || confirmedStates.includes(state)), "Unable to confirm the packet state or tracking number.");
+    // Compare the packet with the fresh order as well as the stored shipment.
+    return validateOrder({ ...row, orderLineIds: lines }, packet, fields, ctx, "ship").alreadyReady;
+  }
+
+  async function ship(userId, sellerOrderId, resumed = true) {
     return locked(userId, sellerOrderId, "ship", async ({ tx, row, ctx, plan }) => {
       check(row.status === "DISPATCH", "Complete RTD before Ready to Ship.");
-      if (!plan.alreadyReady) successful(await partnerStep("Ready to Ship (RTS)", () =>
-        call(ctx, "PUT", "/partner/v4/trackingNumber/" + encodeURIComponent(row.trackingNumber) + "/readyToShip")));
+      const verified = plan.alreadyReady || (resumed && await packetReady(ctx, row, plan.lines));
+      if (!verified) {
+        try {
+          successful(await partnerStep("Ready to Ship (RTS)", () =>
+            call(ctx, "PUT", "/partner/v4/trackingNumber/" + encodeURIComponent(row.trackingNumber) + "/readyToShip")));
+        } catch (error) {
+          // The PUT may have succeeded even if its response was lost. Never replay it here.
+          if (!error.uncertain && error.partnerCode !== 8016) throw error;
+          let readyNow;
+          try {
+            readyNow = await packetReady(ctx, row, plan.lines);
+          } catch {
+            error.message += " RTD is saved. Packet verification failed. Check Myntra before retrying.";
+            throw error;
+          }
+          if (!readyNow) {
+            error.message += " RTD is saved. Packet still packed. Retry later without assigning another tag.";
+            throw error;
+          }
+        }
+      }
       return tx.myntraOrder.update({ where: { id: row.id, status: "DISPATCH", onHold: false }, data: { status: "TRANSIT" } });
     });
   }
@@ -311,8 +356,8 @@ export function fulfillment({ prisma, connect, call, extract, documents }) {
   async function process(userId, options) {
     check(!options.sellerInvoice || options.sellerOrderIds?.length === 1, "Submit seller invoices one order at a time.");
     const { results, failures } = await batch(options.sellerOrderIds, async sellerOrderId => {
-      await pack(userId, sellerOrderId, options);
-      const row = await ship(userId, sellerOrderId);
+      const packet = await pack(userId, sellerOrderId, options);
+      const row = await ship(userId, sellerOrderId, Boolean(packet.resumed));
       return documents(row);
     });
     return { processedOrders: results, processedCount: results.length, failures };
