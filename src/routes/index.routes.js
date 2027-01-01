@@ -73,6 +73,8 @@ import departmentStatusRoutes from "./departmentStatus.routes.js";
 import barcodeListRoutes from "./barcodeList.routes.js";
 import lotReportRoutes from "./lotReport.routes.js";
 import productionReportRoutes from "./productionReport.routes.js";
+import lotLifeCycleRoutes from "./lotLifeCycle.routes.js";
+import cuttingBalanceFabricsRoutes from "./cuttingBalanceFabrics.routes.js";
 import courierPartnerRoutes from "./courierPartner.routes.js";
 import taxClassRoutes from "./taxClass.routes.js";
 import rackStructureRoutes from "./rackStructure.routes.js";
@@ -148,6 +150,7 @@ import stitchingWorkerRemunerationRoutes from "./stitchingWorkerRemuneration.rou
 import marketingSaasRoutes from "./marketingSaas.routes.js";
 import whatsappMessagingRoutes from "./whatsappMessaging.routes.js";
 import masterAdminRoutes from "./masterAdmin.routes.js";
+import productionHistoryRoutes from "./productionHistory.routes.js";
 
 const router = Router();
 
@@ -200,6 +203,8 @@ router.use("/department-status", departmentStatusRoutes);
 router.use("/barcode-list", barcodeListRoutes);
 router.use("/lot-report", lotReportRoutes);
 router.use("/production-report", productionReportRoutes);
+router.use("/lot-life-cycle", lotLifeCycleRoutes);
+router.use("/cutting-balance-fabrics", cuttingBalanceFabricsRoutes);
 router.use("/material-purchase-orders", materialPurchaseOrderRoutes);
 router.use("/material-purchase-challans", materialPurchaseChallanRoutes);
 router.use("/material-purchase-invoices", materialPurchaseInvoiceRoutes);
@@ -321,5 +326,6 @@ router.use("/stitching-worker-remuneration", stitchingWorkerRemunerationRoutes);
 router.use("/marketing-saas", marketingSaasRoutes);
 router.use("/whatsapp-messaging", whatsappMessagingRoutes);
 router.use("/master-admin", masterAdminRoutes);
+router.use("/production-history", productionHistoryRoutes);
 
 export default router;
