@@ -151,6 +151,9 @@ import marketingSaasRoutes from "./marketingSaas.routes.js";
 import whatsappMessagingRoutes from "./whatsappMessaging.routes.js";
 import masterAdminRoutes from "./masterAdmin.routes.js";
 import productionHistoryRoutes from "./productionHistory.routes.js";
+import materialFreshStockRoutes from "./materialFreshStock.routes.js";
+import materialRemnantStockRoutes from "./materialRemnantStock.routes.js";
+import materialPartyStockRoutes from "./materialPartyStock.routes.js";
 
 const router = Router();
 
@@ -327,5 +330,8 @@ router.use("/marketing-saas", marketingSaasRoutes);
 router.use("/whatsapp-messaging", whatsappMessagingRoutes);
 router.use("/master-admin", masterAdminRoutes);
 router.use("/production-history", productionHistoryRoutes);
+router.use("/material-fresh-stock", materialFreshStockRoutes);
+router.use("/material-remnant-stock", materialRemnantStockRoutes);
+router.use("/material-party-stock", materialPartyStockRoutes);
 
 export default router;
